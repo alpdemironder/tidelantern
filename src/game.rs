@@ -259,11 +259,13 @@ impl Game {
                 "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
                 "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt(), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()
         }
+        /// The island in sight for the small map, as JSON; asked for once an island.
+        pub fn relief(&self) -> String { serde_json::json!(self.w.isle.as_ref().map(|i| (i.id, format!("{:?}", i.biome), i.relief()))).to_string() }
         /// The sea chart, as JSON: the raft, the wind, and every charted place.
         pub fn chart(&self) -> String {
             let w = &self.w;

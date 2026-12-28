@@ -8,6 +8,7 @@ A first-person ocean survival game in Rust, drawn with WebGL2. The simulation, m
 - Playing together: up to four aboard one raft. On claude.ai one player opens the raft and the others type its five-letter code. In the Android app everybody must be on the same Wi-Fi. The two do not mix. The raft lives with whoever opened it; what a friend carried waits there for their return.
 - Signed in on claude.ai, your name, character and saves are kept in your account; elsewhere they stay on the device.
 - Steering: a wheel, sails and an ember engine move the raft through an endless seeded sea. Wind, wake, running aground and whirlpools all act on it.
+- Small map in the corner: land, raft, camp, animals, friends and your mark, with ahead always up. N or the menu hides it.
 - Sea chart (M): known places, wind, course line. Choose a place to put it on the compass.
 - Five old places (sunken city, drift ice, bone bank, lagoon, ship graveyard), each with a beacon that gives a lasting gift. The Tollkeeper trades pearls. All five beacons open the way into the Howl, the storm where the story ends.
 - Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Each walks, feeds, strikes and falls in its own way. Hunters draw back before they strike, and sailbacks circle while one of them comes in.

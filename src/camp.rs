@@ -386,6 +386,21 @@ pub(super) mod tests {
         }
     }
     #[test]
+    fn the_small_map_shows_what_lies_around() {
+        let mut w = settler(Biome::Highmeadow);
+        put(&mut w, Piece::Deck).unwrap();
+        w.course = 0.7;
+        let m = w.around_me();
+        assert_eq!((m["camp"].as_array().unwrap().len(), m["raft"].as_array().unwrap().len()), (1, w.decks()));
+        // North and east as on the chart, whichever way the raft lies.
+        let at = |v: &serde_json::Value| vec2(v[0].as_f64().unwrap() as f32, v[1].as_f64().unwrap() as f32);
+        let want = w.isle.as_ref().unwrap().pos - w.pos.xz();
+        assert!(at(&m["isle"][1]).distance(spin(want, 0.7)) < 0.2);
+        let (half, n, cells) = w.isle.as_ref().unwrap().relief();
+        assert_eq!((half, cells.len()), (120.0, n * n));
+        for d in '0'..='4' { assert!(cells.contains(d), "no {d}"); }
+    }
+    #[test]
     fn walls_stop_and_steps_climb() {
         let mut w = settler(Biome::Highmeadow);
         put(&mut w, Piece::Deck).unwrap();

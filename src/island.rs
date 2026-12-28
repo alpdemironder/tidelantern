@@ -333,6 +333,18 @@ impl Island {
         let e = CELL;
         vec3(self.local(p - Vec2::X * e) - self.local(p + Vec2::X * e), 2.0 * e, self.local(p - Vec2::Y * e) - self.local(p + Vec2::Y * e)).normalize()
     }
+    /// The land for the small map: half its width, points a side, and a digit for each. 0 is deep water, 1 shallows, 2 beach, 3 to 6 rising ground, 7 cliffs.
+    pub fn relief(&self) -> (f32, usize, String) {
+        let n = self.n / 2;
+        let mut s = String::with_capacity(n * n);
+        for y in 0..n { for x in 0..n {
+            let (a, b) = (x * 2, y * 2);
+            let h = self.at(a, b);
+            let steep = (self.at(a + 1, b) - h).abs().max((self.at(a, b + 1) - h).abs()) > CELL * 0.95;
+            s.push(if h < -3.0 { '0' } else if h < -0.05 { '1' } else if steep { '7' } else if h < 0.8 { '2' } else if h < 2.5 { '3' } else if h < 5.0 { '4' } else if h < 9.0 { '5' } else { '6' });
+        }}
+        (self.half, n, s)
+    }
     /// Cells a walker can reach from the beach.
     pub fn reachable(&self) -> Vec<bool> {
         let n = self.n;

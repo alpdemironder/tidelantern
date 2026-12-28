@@ -587,6 +587,25 @@ impl World {
     /// Which way the bow points in the world.
     pub fn bow(&self) -> Vec2 { spin(vec2(0.0, -1.0), self.course) }
     /// From the raft's frame to the world and back.
+    /// What the small map shows, in metres east and south of the player; the page draws it.
+    pub fn around_me(&self) -> serde_json::Value {
+        let me = self.pos.xz();
+        let rel = |p: Vec2| { let v = spin(p - me, self.course); [(v.x * 10.0).round() / 10.0, (v.y * 10.0).round() / 10.0] };
+        let near = |p: Vec2, far: f32| p.distance(me) < far;
+        // One dot a hex, however many floors stand on it.
+        let floor = |land: bool| -> Vec<[f32; 2]> { self.tiles.keys().filter(|k| (k.2 >= LAND) == land && !self.tiles.contains_key(&(k.0, k.1, k.2 - 1))).map(|k| rel(self.spot(k.0, k.1, k.2))).collect() };
+        let isle = self.isle.as_ref();
+        // Whatever hides stays hidden.
+        let beasts: Vec<_> = isle.map_or(vec![], |i| i.beasts.iter().filter(|b| b.act != crate::island::Act::Buried && (b.kind == crate::island::Species::Needlejaw) == self.swimming).map(|b| (i.out(b.pos), matches!(b.act, crate::island::Act::Chase | crate::island::Act::Ready(_) | crate::island::Act::Lunge(_)))).filter(|b| near(b.0, 40.0)).map(|b| (rel(b.0), b.1)).collect());
+        let sight = isle.and_then(|i| i.props.iter().find(|p| match p.kind { PropKind::Stone | PropKind::Trader | PropKind::Needle => true, PropKind::Beacon => !self.lit.contains(&i.cell), _ => false }).map(|p| rel(i.out(p.pos.xz()))));
+        serde_json::json!({
+            "isle": isle.map(|i| (i.id, rel(i.pos))), "raft": floor(false), "camp": floor(true), "beasts": beasts, "sight": sight,
+            "crew": self.net.mates.iter().map(|m| rel(m.shown.pos.xz())).collect::<Vec<_>>(),
+            "rays": self.rays.iter().filter(|r| r.state != RayState::Flee && near(r.pos.xz(), 90.0)).map(|r| rel(r.pos.xz())).collect::<Vec<_>>(),
+            "rocks": self.stacks.iter().filter(|s| near(s.pos, 200.0)).map(|s| (rel(s.pos), s.scale)).collect::<Vec<_>>(),
+            "pool": self.pool.map(|p| rel(self.from_world(p))),
+        })
+    }
     pub fn to_world(&self, p: Vec2) -> Vec2 { self.place + spin(p, self.course) }
     pub fn from_world(&self, p: Vec2) -> Vec2 { spin(p - self.place, -self.course) }
     fn first_chart(&mut self) {

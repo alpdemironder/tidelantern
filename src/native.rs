@@ -157,6 +157,7 @@ impl App {
             "eat" => g.eat(),
             "drink" => g.drink(),
             "hud" => return json!(g.hud()).to_string(),
+            "relief" => return json!(g.relief()).to_string(),
             "costs" => return json!(g.costs()).to_string(),
             "save" => return json!(g.save()).to_string(),
             "load" => { a.alive = None; a.stale = true; return json!(g.load(v.first().and_then(Value::as_str).unwrap_or(""))).to_string(); }
