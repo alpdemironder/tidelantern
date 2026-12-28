@@ -9,6 +9,9 @@ pub use beasts::*;
 #[path = "dig.rs"]
 pub mod dig;
 pub use dig::{Bite, Lump, Ore};
+#[path = "plans.rs"]
+pub mod plans;
+pub use plans::House;
 
 /// Metres between points of the height field.
 pub const CELL: f32 = 0.75;
@@ -39,11 +42,11 @@ pub const BIOMES: [Biome; 7] = [Biome::Bellgrove, Biome::Sporefen, Biome::Frostm
 pub enum Deep { Kelpwood, Shipgrave, Sunkencourt, Glowgarden, Smokers }
 impl Deep { pub fn name(self) -> &'static str { match self { Deep::Kelpwood => "The Kelpwood", Deep::Shipgrave => "The Barge Graves", Deep::Sunkencourt => "The Sunken Court", Deep::Glowgarden => "The Glow Garden", Deep::Smokers => "The Black Chimneys" } } }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell, PitProp, Track, Cart, MineLamp }
+pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell, PitProp, Track, Cart, MineLamp, Lectern, Coffer }
 impl PropKind {
     /// Collision radius at scale 1.
     pub fn radius(self) -> f32 {
-        match self { PropKind::BellTree => 0.32, PropKind::Spire => 0.55, PropKind::Column => 0.50, PropKind::Boulder => 0.95, PropKind::Cart => 0.55, PropKind::Vein => 0.6, PropKind::Tiles => 0.5, PropKind::Stone => 0.55, PropKind::Puffcap => 0.36, PropKind::FanTree => 0.24, PropKind::RimeTree => 0.30, PropKind::FireVent => 0.85, PropKind::SaltSpire => 0.75, PropKind::Beacon => 0.95, PropKind::Tower => 2.0, PropKind::Skull => 2.7, PropKind::Berg => 2.3, PropKind::Trader => 1.9, PropKind::Needle => 2.3, PropKind::Smoker => 0.6, PropKind::Vault => 1.2, _ => 0.0 }
+        match self { PropKind::BellTree => 0.32, PropKind::Spire => 0.55, PropKind::Column => 0.50, PropKind::Boulder => 0.95, PropKind::Cart => 0.55, PropKind::Vein => 0.6, PropKind::Tiles => 0.5, PropKind::Stone => 0.55, PropKind::Puffcap => 0.36, PropKind::FanTree => 0.24, PropKind::RimeTree => 0.30, PropKind::FireVent => 0.85, PropKind::SaltSpire => 0.75, PropKind::Beacon => 0.95, PropKind::Tower => 2.0, PropKind::Skull => 2.7, PropKind::Berg => 2.3, PropKind::Trader => 1.9, PropKind::Needle => 2.3, PropKind::Smoker => 0.6, PropKind::Vault => 1.2, PropKind::Coffer => 0.36, _ => 0.0 }
     }
     /// How far it stands up from its foot, for hulls that might hit it. 0 for what a raft rides over.
     pub fn rise(self) -> f32 {
@@ -59,7 +62,7 @@ impl PropKind {
     pub fn label(self) -> Option<&'static str> {
         Some(match self {
             PropKind::Vein => "Chip copper", PropKind::Reeds => "Cut reeds", PropKind::Tiles => "Pry up shell", PropKind::Bloom => "Pick ember bloom",
-            PropKind::GlassNode => "Break off glass", PropKind::Chest => "Open capsule", PropKind::Stone => "Read the pattern stone", PropKind::Lampweed => "Pick berries", PropKind::Clam => "Take the pearl", PropKind::Kelp => "Cut giant kelp", PropKind::Beacon => "Light the beacon", PropKind::Trader => "Trade", PropKind::Needle => "Kindle the Mother Lens", _ => return None,
+            PropKind::GlassNode => "Break off glass", PropKind::Chest => "Open capsule", PropKind::Stone => "Read the pattern stone", PropKind::Lampweed => "Pick berries", PropKind::Clam => "Take the pearl", PropKind::Kelp => "Cut giant kelp", PropKind::Beacon => "Light the beacon", PropKind::Trader => "Trade", PropKind::Needle => "Kindle the Mother Lens", PropKind::Lectern => "Read the book", PropKind::Coffer => "Open the chest", _ => return None,
         })
     }
 }
@@ -88,6 +91,8 @@ pub struct Island {
     /// Places nobody may dig away, and how wide; ways into old mines and which way they lead.
     pub keep: Vec<(Vec2, f32)>,
     pub mouths: Vec<(Vec2, f32)>,
+    /// What people built here before.
+    pub houses: Vec<House>,
     /// Decks on the ground: middle, floor height. Under them no grass grows.
     pub decks: Vec<(Vec2, f32)>,
     /// Hexes with a deck, and the decks that stand in the water.
@@ -309,7 +314,7 @@ impl Island {
         const B: [&str; 7] = ["holm", "skerry", "reach", "crown", "mere", "rest", "fold"];
         let name = format!("{}{}", A[rng.idx(A.len())], B[rng.idx(B.len())]);
         let name = biome.title().map_or(name, str::to_string);
-        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), n, half, h, raw: vec![], whole: vec![], dug: Default::default(), lumps: vec![], keep: vec![], mouths: vec![], decks: vec![], built: Default::default(), piers: vec![], cut: 0, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
+        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), n, half, h, raw: vec![], whole: vec![], dug: Default::default(), lumps: vec![], keep: vec![], mouths: vec![], houses: vec![], decks: vec![], built: Default::default(), piers: vec![], cut: 0, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
         if biome == Biome::Bluehole { isle.deep = Deep::Glowgarden; }
         if biome == Biome::Shoals { isle.deep = Deep::Shipgrave; }
         if biome == Biome::Stair { isle.deep = Deep::Sunkencourt; }
@@ -323,6 +328,7 @@ impl Island {
         isle.lay_ore(&mut rng);
         let ids = isle.props.len() as u16;
         isle.workings(&mut rng, ids);
+        isle.settle(seed);
         isle
     }
     fn at(&self, x: usize, y: usize) -> f32 { self.h[y.min(self.n - 1) * self.n + x.min(self.n - 1)] }
@@ -527,7 +533,7 @@ impl Island {
         (0..12).map(|k| { let a = k as f32 * 0.5236; pick(c + Vec2::from_angle(a) * if k % 2 == 0 { 1.15 } else { 0.6 }) }).chain([pick(c)]).fold((f32::MAX, f32::MIN), |b, h| (b.0.min(h), b.1.max(h)))
     }
     /// Something on this hex that has to be cleared away before anyone can build.
-    pub fn cluttered(&self, c: Vec2) -> bool { self.props.iter().any(|p| p.hp > 0 && (p.kind.radius() > 0.0 || p.kind.label().is_some() || p.kind.rise() > 0.0) && p.pos.xz().distance(c) < 1.05 + p.kind.radius() * p.scale) }
+    pub fn cluttered(&self, c: Vec2) -> bool { self.houses.iter().any(|h| h.at.xz().distance(c) < h.reach + 1.2) || self.props.iter().any(|p| p.hp > 0 && (p.kind.radius() > 0.0 || p.kind.label().is_some() || p.kind.rise() > 0.0) && p.pos.xz().distance(c) < 1.05 + p.kind.radius() * p.scale) }
     /// Digs the ground away where decks lie in it. Give every deck that has no other below.
     pub fn carve(&mut self, decks: Vec<(Vec2, f32)>) {
         if decks == self.decks { return; }

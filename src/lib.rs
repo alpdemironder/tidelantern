@@ -13,6 +13,7 @@ pub mod more;
 pub mod pose;
 pub mod nature;
 pub mod render;
+pub mod ruins;
 pub mod scene;
 pub mod util;
 pub mod world;

@@ -257,7 +257,8 @@ ids!(Deck, Float, Struts, Ramp, Rail, Wall, Porthole, Canopy, Still, StillWater,
     Steps, StoneWall, Picket, GateFrame, GateLeaf, Thatch, Steeple, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue, Post, Footing, Flame,
     Stool, Sofa, Desk, Bookcase, Wardrobe, Screen, Rug, Runner, Fireplace, Telescope, Vase, Candles, TeaSet, Globe, MusicBox, FishTank, WindChime, Painting, Clock, WallLamp, Trophy, WallShelf, Mirror, Ivy, PottedTree, Hedge, StoneLamp, Well, Sundial, Barrel, Signpost, Parasol, FlagPole, StringLights, Brazier, Bell, Woodpile,
     GlobeBall, MusicTop, ChimeTubes, ClockHand, BellBody, Flag,
-    PitProp, Track, Cart, MineLamp, Winch, DrillRig, Smelter, CartLoad, Platform, Rope, DrillBit, Nugget, Shard, Pick, DrillGun, Keg, Chip);
+    PitProp, Track, Cart, MineLamp, Winch, DrillRig, Smelter, CartLoad, Platform, Rope, DrillBit, Nugget, Shard, Pick, DrillGun, Keg, Chip,
+    RWall, RBroken, RLow, RWindow, RDoorway, RQuoin, RPlinth, RFlag, RDisc, RStoop, RGable, RSlates, RThatch, RBeam, RTread, RWedge, RPew, RSails, RMillstone, RHull, RTimber, RPane, RLens, RDome, RHearth, RRubble, RIvy, RBellcote, RPapers, Lectern, Brick, FarSlates, FarThatch, Coffer, CofferLid);
 
 const WHITE: Vec3 = Vec3::ONE;
 const PATINA: Vec3 = Vec3::new(0.85, 1.0, 1.0);
@@ -1065,7 +1066,7 @@ pub fn build(id: Id) -> Mb {
         }
         Id::Count => {}
         Id::Hulk => return build(Id::Wreck),
-        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) && !crate::mine::build(id, m) { crate::nature::build(id, m) },
+        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) && !crate::mine::build(id, m) && !crate::ruins::build(id, m) { crate::nature::build(id, m) },
     }
     b
 }
@@ -1074,6 +1075,20 @@ use crate::util::smooth;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sizes_of_the_old_houses() {
+        let all = models();
+        let tris = |id: Id| all[id as usize].i.len() / 3;
+        for k in crate::island::plans::KINDS {
+            let h = crate::island::plans::raise(k, crate::island::Biome::Bellgrove, Vec3::ZERO, 0.0, 5);
+            let (near, far): (usize, usize) = h.bits.iter().fold((0, 0), |a, b| (a.0 + tris(b.id), a.1 + if b.fine { 0 } else if b.plain.is_some() { 12 } else { match b.id { Id::RSlates => 24, Id::RThatch => 12, i => tris(i) } }));
+            println!("{k:?}: {near} close by, {far} from far off");
+            assert!(near < 330_000 && far < 45_000, "{k:?} is too heavy: {near}, {far}");
+        }
+        let mut v: Vec<(usize, Id)> = ALL[Id::RWall as usize..].iter().map(|i| (tris(*i), *i)).collect();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        println!("{v:?}");
+    }
     #[test]
     fn all_models_are_valid() {
         for &id in ALL {

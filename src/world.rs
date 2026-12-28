@@ -22,6 +22,8 @@ pub mod coop;
 #[path = "miner.rs"]
 mod miner;
 pub use miner::{Chip, Keg, DROP, FUSE};
+#[path = "lore.rs"]
+pub mod lore;
 use coop::Role;
 
 /// Wind blows this way across the world. The same direction is written in common.glsl.
@@ -62,6 +64,19 @@ const SWIM_Y: f32 = -DECK_Y - 1.05;
 pub const DIRS: [(i32, i32); 6] = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
 
 pub type Key = (i32, i32, i32); // q, r, level
+/// How this world is played. Whoever owns it can change it at any time.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Rules {
+    /// 0 calm: nothing hunts and no veilray comes. 1 as it was made. 2 harsh: bites hurt more, and more come.
+    pub danger: u8,
+    /// 0 short days, 1 plain, 2 long.
+    pub day: u8,
+    /// 0 no hunger or thirst, 1 plain, 2 quicker.
+    pub needs: u8,
+    /// Every piece can be built, and costs nothing.
+    pub gratis: bool,
+}
+impl Default for Rules { fn default() -> Self { Rules { danger: 1, day: 1, needs: 1, gratis: false } } }
 pub type EdgeKey = (i32, i32, i32, u8);
 
 pub fn center(q: i32, r: i32) -> Vec2 {
@@ -445,6 +460,13 @@ struct Save {
     /// Strokes dug into each island.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     mined: Vec<(Cell, String)>,
+    /// Pages found, a bit for each, and which of them lay on which reading stand.
+    #[serde(default)]
+    pages: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stands: Vec<(Cell, u16, [u8; 2])>,
+    #[serde(default)]
+    rules: Rules,
 }
 
 pub struct World {
@@ -490,6 +512,16 @@ pub struct World {
     pub kegs: Vec<Keg>,
     /// What has been dug on islands out of sight.
     mined: BTreeMap<Cell, String>,
+    /// Pages found, a bit for each, and which of them lay on which reading stand.
+    pub pages: u64,
+    stands: lore::Read,
+    pub rules: Rules,
+    /// How wide the player sees, how much the view sways when walking, and how far one press turns a loose piece: only for this player.
+    pub wide: f32,
+    pub sway: f32,
+    pub notch: u8,
+    /// The old house one is at.
+    visiting: Option<u16>,
     pub moves: crate::pose::Moves,
     faced: f32,
     crushed: f32,
@@ -583,7 +615,7 @@ impl World {
             tiles: BTreeMap::new(), edges: BTreeMap::new(), rev: 1,
             pos: vec3(0.0, 0.0, -0.92), vel: Vec3::ZERO, eye_y: EYE, yaw: 0.0, pitch: -0.05,
             swimming: false, grounded: true, bob: 0.0,
-            vigor: 100.0, water: 80.0, food: 80.0, pack: Bag::new(SLOTS[0]), kit: START, chest: None, arm: 0, wind_up: 0.0, ammo: 0, shots_out: vec![], flow: 1.0, flow_land: 1.0, camp: None, camps: BTreeMap::new(), loose: BTreeMap::new(), free: false, tired: 0.0, blows: 0, chips: vec![], kegs: vec![], mined: BTreeMap::new(), moves: Default::default(), faced: 0.0, crushed: 0.0, vaults: 0, full_told: 0.0,
+            vigor: 100.0, water: 80.0, food: 80.0, pack: Bag::new(SLOTS[0]), kit: START, chest: None, arm: 0, wind_up: 0.0, ammo: 0, shots_out: vec![], flow: 1.0, flow_land: 1.0, camp: None, camps: BTreeMap::new(), loose: BTreeMap::new(), free: false, tired: 0.0, blows: 0, chips: vec![], kegs: vec![], mined: BTreeMap::new(), pages: 0, stands: BTreeMap::new(), rules: Rules::default(), wide: 1.0, sway: 1.0, notch: 3, visiting: None, moves: Default::default(), faced: 0.0, crushed: 0.0, vaults: 0, full_told: 0.0,
             tool: 0, piece: 0, turn: 0, tether: Tether::Idle, head: Vec3::ZERO, head_vel: Vec3::ZERO, swing: 0.0,
             salvage: vec![], stacks: vec![], rays: vec![], clock: 0.0, time: 0.30, heart: 0, quest: 0, repelled: 0,
             events: vec![], hurt: 0.0,
@@ -613,6 +645,8 @@ impl World {
 
     // ---- time -------------------------------------------------------------
     pub fn day_t(&self) -> f32 { self.time.fract() }
+    /// Seconds in a day.
+    pub fn day_len(&self) -> f32 { DAY_LEN * [0.55, 1.0, 2.0][self.rules.day as usize % 3] }
     /// 0 by day, 1 deep at night.
     pub fn night(&self) -> f32 {
         let t = self.day_t();
@@ -638,6 +672,8 @@ impl World {
         self.salvage.push(Salvage { kind, pos: vec3(x, 0.0, z), rot, held: false, by: 0, stack: None });
     }
     /// Test hook: makes the nth biome's island abeam, with its nearest beach about 13 m off.
+    /// Test hook: this island and no other.
+    pub fn hold_isle(&mut self, i: Island) { self.drop_isle(); (self.fixed, self.near_told) = (true, true); self.isle = Some(i); }
     pub fn spawn_isle(&mut self, z: f32) {
         let side = if self.isles % 2 == 0 { 1.0 } else { -1.0 };
         let all: Vec<Biome> = BIOMES.into_iter().chain(RELICS).chain([Biome::Moorage, Biome::Howl, Biome::Bluehole]).chain(BIG).collect();
@@ -676,8 +712,10 @@ impl World {
         // Whatever hides stays hidden.
         let beasts: Vec<_> = isle.map_or(vec![], |i| i.beasts.iter().filter(|b| b.act != crate::island::Act::Buried && (b.kind == crate::island::Species::Needlejaw) == self.swimming).map(|b| (i.out(b.pos), matches!(b.act, crate::island::Act::Chase | crate::island::Act::Ready(_) | crate::island::Act::Lunge(_)))).filter(|b| near(b.0, 40.0)).map(|b| (rel(b.0), b.1)).collect());
         let sight = isle.and_then(|i| i.props.iter().find(|p| match p.kind { PropKind::Stone | PropKind::Trader | PropKind::Needle => true, PropKind::Beacon => !self.lit.contains(&i.cell), _ => false }).map(|p| rel(i.out(p.pos.xz()))));
+        // Old houses stand out from afar; those not read yet more so.
+        let homes: Vec<_> = isle.map_or(vec![], |i| i.houses.iter().map(|h| (rel(i.out(h.at.xz())), !self.stands.contains_key(&(i.cell, h.id)))).collect());
         serde_json::json!({
-            "isle": isle.map(|i| (i.id, rel(i.pos))), "raft": floor(false), "camp": floor(true), "beasts": beasts, "sight": sight,
+            "isle": isle.map(|i| (i.id, rel(i.pos))), "homes": homes, "raft": floor(false), "camp": floor(true), "beasts": beasts, "sight": sight,
             "crew": self.net.mates.iter().map(|m| rel(m.shown.pos.xz())).collect::<Vec<_>>(),
             "rays": self.rays.iter().filter(|r| r.state != RayState::Flee && near(r.pos.xz(), 90.0)).map(|r| rel(r.pos.xz())).collect::<Vec<_>>(),
             "rocks": self.stacks.iter().filter(|s| near(s.pos, 200.0)).map(|s| (rel(s.pos), s.scale)).collect::<Vec<_>>(),
@@ -737,7 +775,7 @@ impl World {
         let cloth = self.count(Item::Sail) * self.draw_of_wind() * if self.extras & 1 != 0 { 1.35 } else { 1.0 } * (1.0 + self.storm * 0.25);
         let push = (cloth + fired * 1.8) * self.sail;
         let load = 0.55 + self.decks() as f32 * 0.012;
-        DRIFT * 0.8 + 7.2 * push / (push + load)
+        (DRIFT * 0.8 + 7.2 * push / (push + load)) * if self.learned(4) { 1.1 } else { 1.0 }
     }
     /// How deep the raft sits in rock or sand at a place and heading; 0 when it floats free.
     fn grounding(&self, place: Vec2, course: f32) -> (f32, Vec2) {
@@ -922,8 +960,10 @@ impl World {
         i.dived = i.found;
         // Plants and driftings come back after some days; stones and beacons do not.
         if let Some((day, ids)) = self.taken.get_mut(&s.cell) {
-            if self.time - *day > 4.0 { ids.retain(|n| *n == 0); }
-            i.props.retain(|p| !ids.contains(&p.id));
+            if self.time - *day > 4.0 { ids.retain(|n| *n == 0 || *n >= 60_000); }
+            // A chest that was opened stays, open.
+            for p in i.props.iter_mut().filter(|p| p.kind == PropKind::Coffer && ids.contains(&p.id)) { p.hp = 0; }
+            i.props.retain(|p| p.kind == PropKind::Coffer || !ids.contains(&p.id));
         }
         i.rot = self.course;
         i.pos = spin(i.at - self.place, -self.course);
@@ -935,6 +975,7 @@ impl World {
         self.salvage.retain(|s| s.stack.is_none_or(|n| !gone.contains(&n)));
         self.isle = Some(i);
         self.pitch_camp();
+        self.yield_houses();
     }
     fn light_beacon(&mut self) {
         let Some(i) = &self.isle else { return };
@@ -971,7 +1012,7 @@ impl World {
         if n == 6 && self.reveal(3) == 0 { self.event("deny", "No blank pages left here. Sail further."); return; }
         self.pay(give);
         self.pearls -= pearls;
-        match n { 0..=2 => self.pearls += 1, 3 => self.give(Thing::Copper, 12), 4 => self.give(Thing::Ember, 4), 5 => { self.give(Thing::Pod, 4); self.give(Thing::Flask, 4); } _ => self.extras |= bit }
+        match n { 0..=2 => self.pearls += 1 + self.learned(2) as i32, 3 => self.give(Thing::Copper, 12), 4 => self.give(Thing::Ember, 4), 5 => { self.give(Thing::Pod, 4); self.give(Thing::Flask, 4); } _ => self.extras |= bit }
         self.event(if n < 7 { "loot" } else { "heart" }, TRADES[n].0);
     }
     fn spawn_stack(&mut self, z: f32, side: f32) {
@@ -1072,6 +1113,7 @@ impl World {
                     if d < r + PR && y + DECK_Y > base - 2.0 && (y + DECK_Y < base + 2.2 || base > isle.land(c) - 1.0) { p = isle.out(c + if d > 1e-4 { v / d } else { Vec2::X } * (r + PR)); }
                 }
             }
+            p = self.walled(p, y);
             // Slopes over about 50 degrees are too steep to walk up. In dug ground there are steps instead.
             let from = self.pos.xz();
             let cut = |q: Vec2| self.worked(q) && self.foot(q, y + miner::STEP) < self.ground_before(q) - 0.03;
@@ -1119,14 +1161,16 @@ impl World {
         if dist >= 99.0 && d.y > 0.6 { return None; }
         Some(e.xz() + flat * reach)
     }
-    pub fn known(&self, p: Piece) -> bool { p.lock() == 0 || self.patterns >> (p.lock() - 1) & 1 == 1 }
+    /// What a piece costs in this world.
+    pub fn price(&self, p: Piece) -> Cost { if self.rules.gratis { FREE } else { p.cost() } }
+    pub fn known(&self, p: Piece) -> bool { self.rules.gratis || p.lock() == 0 || self.patterns >> (p.lock() - 1) & 1 == 1 }
     /// Why a piece cannot go there, or an empty string.
     fn check(&self, piece: Piece, target: Target) -> &'static str {
         const TAKEN: &str = "Something is already here";
         const CLEAR: &str = "Needs clear deck above";
         let land = match target { Target::Tile(k) => k.2, Target::Edge(e) => e.2 } >= LAND;
         let me = if land == self.on_land() { hex_at(self.on_grid(self.pos.xz(), if land { LAND } else { 0 })) } else { (999, 999) };
-        let poor = if !self.known(piece) { "Find its pattern stone on an island" } else if self.afford(&piece.cost()) { "" } else { "Not enough salvage" };
+        let poor = if !self.known(piece) { "Find its pattern stone on an island" } else if self.afford(&self.price(piece)) { "" } else { "Not enough salvage" };
         match target {
             Target::Edge(e) => {
                 if piece == Piece::Dismantle || piece == Piece::Glaze { return ""; }
@@ -1316,7 +1360,7 @@ impl World {
         let mut n = 0;
         for (t, p) in step.into_iter().rev() {
             if self.take(t, Some(p)).is_some() {
-                self.give_all(&p.cost());
+                self.give_all(&self.price(p));
                 n += 1;
             }
         }
@@ -1335,7 +1379,7 @@ impl World {
         if piece == Piece::Dismantle {
             if let Some(b) = self.take(first.target, None) {
                 let part = if self.kit[MALLET] > 1 { 1 } else { 2 };
-                self.give_all(&b.cost().map(|n| (n + part - 1) / part));
+                self.give_all(&self.price(b).map(|n| (n + part - 1) / part));
                 self.event("break", "");
             }
             return;
@@ -1344,10 +1388,10 @@ impl World {
         for g in gs {
             // Paying for one copy can leave the next one short.
             if !self.check(piece, g.target).is_empty() { continue; }
-            self.pay(&piece.cost());
+            self.pay(&self.price(piece));
             match g.target {
                 Target::Edge(e) => {
-                    if let Some(k) = piece.edge() { self.open.remove(&e); if let Some(old) = self.edges.insert(e, k) { self.give_all(&edge_piece(old).cost()); } }
+                    if let Some(k) = piece.edge() { self.open.remove(&e); if let Some(old) = self.edges.insert(e, k) { self.give_all(&self.price(edge_piece(old))); } }
                     self.glazes.insert(e, self.glaze);
                 }
                 Target::Tile(k) => {
@@ -1390,7 +1434,7 @@ impl World {
                 .filter(|(_, p)| p.kind != PropKind::Beacon || !self.lit.contains(&isle.cell))
                 .map(|(n, p)| { let o = isle.out(p.pos.xz()); let wide = (p.kind.radius() - 0.6).max(0.0); let v = vec3(o.x, p.pos.y + 0.4, o.y) - eye; (n, v * (1.0 - wide / v.length().max(wide + 0.1))) })
                 .filter(|(_, v)| v.length() < 3.1 && v.xz().normalize_or_zero().dot(f) > 0.5)
-                .filter(|(n, v)| isle.dug.bites.is_empty() || !isle.worked(isle.props[*n].pos.xz()) || self.clear(self.eye(), self.eye() + *v))
+                .filter(|(n, v)| { let q = isle.props[*n].pos.xz(); !isle.worked(q) && isle.house_at(q).is_none() || self.clear(self.eye(), self.eye() + *v) })
                 .min_by(|a, b| a.1.length().total_cmp(&b.1.length()));
             if let Some((n, _)) = hit { return Some(Focus::Prop(n)); }
         }
@@ -1585,6 +1629,7 @@ impl World {
             PropKind::Beacon => return self.light_beacon(),
             PropKind::Needle => return self.kindle(),
             PropKind::Trader => { self.trading = true; return self.event("trade", ""); }
+            PropKind::Lectern => { let id = isle.props[n].id; return self.read_desk(id); }
             _ => {}
         }
         let (cell, p) = (isle.cell, &mut isle.props[n]);
@@ -1617,6 +1662,7 @@ impl World {
             }
             PropKind::Puffcap => (Thing::Kelp, "kelp", 3 + bonus),
             PropKind::Chest => { self.collect(Kind::Capsule); return; }
+            PropKind::Coffer => { let id = p.id; return self.open_coffer(id); }
             PropKind::Stone => { self.read_stone(); return; }
             _ => return,
         };
@@ -1694,7 +1740,7 @@ impl World {
         self.clock += dt;
         self.muster();
         let before = self.night();
-        self.time += dt / DAY_LEN;
+        self.time += dt / self.day_len();
         if before < 0.5 && self.night() >= 0.5 { self.nightfall(); }
         if before >= 0.5 && self.night() < 0.5 {
             self.visits = 0;
@@ -1721,7 +1767,7 @@ impl World {
         self.step_kegs(dt);
         self.step_chips(dt);
         self.step_shots(dt);
-        let mend = self.boon(Biome::Ribs);
+        let (mend, day) = (self.boon(Biome::Ribs), self.day_len());
         for t in self.tiles.values_mut() {
             if mend { let full = t.full(); t.hp = (t.hp + dt * 0.8).min(full.max(t.hp)); }
             match t.item {
@@ -1729,7 +1775,7 @@ impl World {
                 Item::Planter => t.grow = (t.grow + dt / 80.0).min(1.0),
                 Item::Garden => t.grow = (t.grow + dt / 150.0).min(1.0),
                 // A day until there is something new to see; the bell swings out; the music box runs down.
-                Item::Telescope => t.grow = (t.grow - dt / DAY_LEN).max(0.0),
+                Item::Telescope => t.grow = (t.grow - dt / day).max(0.0),
                 Item::Bell => t.grow = (t.grow - dt / 5.0).max(0.0),
                 Item::MusicBox => t.grow = (t.grow - dt / 16.0).max(0.0),
                 _ => {}
@@ -1767,12 +1813,13 @@ impl World {
         let bold = |p: Vec2| fires.iter().all(|f| f.0.distance(p) > f.1);
         // Nor down a mine.
         let open = |p: Vec3| { let l = isle.to(p.xz()); bold(l) && p.y + DECK_Y > isle.height(p.xz()) - 1.2 };
-        let mut prey = vec![Prey { who: self.who, at: isle.to(me), h: self.pos.y + DECK_Y, ashore: self.ashore && open(self.pos), swims: self.swimming }];
-        prey.extend(self.net.folk.iter().filter(|f| f.who != self.who).map(|f| Prey { who: f.who, at: isle.to(f.pos.xz()), h: f.pos.y + DECK_Y, ashore: f.ashore && open(f.pos), swims: f.swims }));
+        let calm = self.rules.danger == 0;
+        let mut prey = vec![Prey { who: self.who, at: isle.to(me), h: self.pos.y + DECK_Y, ashore: self.ashore && open(self.pos) && !calm, swims: self.swimming && !calm }];
+        prey.extend(self.net.folk.iter().filter(|f| f.who != self.who).map(|f| Prey { who: f.who, at: isle.to(f.pos.xz()), h: f.pos.y + DECK_Y, ashore: f.ashore && open(f.pos) && !calm, swims: f.swims && !calm }));
         let bites = isle.step_beasts(dt, &prey, night, &mut self.rng);
         isle.step_poses(dt);
         for p in &mut isle.props { p.shake = (p.shake - dt * 3.0).max(0.0); }
-        isle.props.retain(|p| p.hp > 0 || p.shake > 0.0);
+        isle.props.retain(|p| p.hp > 0 || p.shake > 0.0 || p.kind == PropKind::Coffer);
         for (who, b) in bites { if who == self.who { self.wound(b); } else { self.net.hits.push((who, b)); } }
         self.land();
         if !self.near_told && off < isle_near {
@@ -1847,6 +1894,7 @@ impl World {
         let swim_y = SWIM_Y;
         let worked = self.worked(to);
         let ground = if worked { self.foot(to, self.pos.y + miner::STEP) } else { self.platform(to, self.pos.y + miner::STEP).map_or(self.ground(to), |f| f.max(self.ground(to))) };
+        let ground = self.storey(to, self.pos.y + miner::STEP).map_or(ground, |f| f.max(ground));
         let deck = self.floor_at(to, self.pos.y + step);
         let land = (ground > swim_y + 0.02 || !self.swimming).then_some(ground).filter(|g| *g <= self.pos.y + 0.8);
         let floor = match (deck, land) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) };
@@ -1880,7 +1928,7 @@ impl World {
                 self.vel.y = 0.0;
             }
         }
-        if self.vel.y > 0.0 { if let Some(r) = self.roof(to, self.pos.y + 0.6).filter(|r| self.pos.y + 1.7 > *r) { self.pos.y = self.pos.y.min(r - 1.7).max(self.pos.y - 0.2); self.vel.y = 0.0; } }
+        if self.vel.y > 0.0 { if let Some(r) = self.over(to, self.pos.y + 0.6).filter(|r| self.pos.y + 1.7 > *r) { self.pos.y = self.pos.y.min(r - 1.7).max(self.pos.y - 0.2); self.vel.y = 0.0; } }
         let was_swim = self.swimming;
         let stick = self.grounded && self.vel.y <= 0.0;
         self.grounded = false;
@@ -2086,7 +2134,7 @@ impl World {
     pub fn warded(&self, p: Vec2) -> bool {
         self.tiles.iter().filter(|(k, _)| k.2 < LAND).any(|(k, t)| {
             let reach = match t.item { Item::Lantern | Item::LampPost | Item::Campfire | Item::Fireplace | Item::Brazier | Item::StoneLamp | Item::StringLights | Item::WallLamp => 3.4, Item::ArcLamp if t.grow > 0.5 => 7.5, Item::Heart => [0.0, 1.0, 3.4, 5.6][self.heart], _ => return false };
-            self.mid(k.0, k.1, k.2).distance(p) < reach
+            self.mid(k.0, k.1, k.2).distance(p) < reach * if self.learned(1) { 1.25 } else { 1.0 }
         })
     }
     fn pick_target(&mut self, from: Vec2) -> Option<(i32, i32)> {
@@ -2100,7 +2148,7 @@ impl World {
     }
     /// The first night is quiet, most nights bring one veilray, later ones two.
     fn nightfall(&mut self) {
-        self.visits = match self.time as u32 { 0 => 0, 1..=4 => 1, _ => 2 };
+        self.visits = match (self.rules.danger, self.time as u32) { (0, _) => 0, (d, 0) => (d > 1) as u32, (d, 1..=4) => d as u32, (d, _) => 1 + d as u32 };
         self.ray_spawn = self.rng.range(15.0, 45.0);
         self.event("night", if self.visits > 0 { "Night falls. A veilray may come, but it avoids lantern light." } else { "Night falls" });
     }
@@ -2108,7 +2156,7 @@ impl World {
         // One at a time, and never while the raft is left alone.
         let away = self.deserted();
         // By the Howl they come at any hour.
-        if !self.crowned && self.isle.as_ref().is_some_and(|i| i.biome == Biome::Howl) && self.visits == 0 { self.visits = 1; self.ray_spawn = self.ray_spawn.max(40.0); }
+        if !self.crowned && self.isle.as_ref().is_some_and(|i| i.biome == Biome::Howl) && self.visits == 0 && self.rules.danger > 0 { self.visits = 1; self.ray_spawn = self.ray_spawn.max(40.0); }
         if self.visits > 0 && self.rays.is_empty() && !away {
             self.ray_spawn -= dt;
             if self.ray_spawn <= 0.0 {
@@ -2122,6 +2170,8 @@ impl World {
             r.flash = (r.flash - dt * 3.0).max(0.0);
             if r.stun > 0.0 { continue; }
             r.timer -= dt;
+            // In a calm world they leave at once.
+            if self.rules.danger == 0 && r.state != RayState::Flee { r.state = RayState::Flee; r.timer = 9.0; }
             let prey = self.swimmer(r.pos.xz());
             let player = prey.map_or(self.pos.xz(), |p| p.1);
             let (goal, depth, speed): (Vec2, f32, f32) = match r.state {
@@ -2231,11 +2281,12 @@ impl World {
             .map(dir_vec).max_by(|a, b| a.dot(v).total_cmp(&b.dot(v))).unwrap_or(v)
     }
     fn step_vitals(&mut self, dt: f32) {
-        self.water = (self.water - dt * 0.24).max(0.0);
-        self.food = (self.food - dt * 0.17).max(0.0);
+        let dt_need = dt * if self.learned(0) { 0.8 } else { 1.0 } * [0.0, 1.0, 1.6][self.rules.needs as usize % 3];
+        self.water = (self.water - dt_need * 0.24).max(0.0);
+        self.food = (self.food - dt_need * 0.17).max(0.0);
         if self.water <= 0.0 { self.vigor -= dt * 1.6; }
         if self.food <= 0.0 { self.vigor -= dt * 1.1; }
-        if self.water > 35.0 && self.food > 35.0 { self.vigor = (self.vigor + dt * 0.9).min(100.0); }
+        if self.water > 35.0 && self.food > 35.0 { self.vigor = (self.vigor + dt * if self.learned(5) && !self.ashore && !self.swimming { 1.8 } else { 0.9 }).min(100.0); }
         if self.vigor <= 0.0 {
             // Wash back aboard with a lighter pack.
             for s in &mut self.pack.0 { s.1 -= s.1 / 3; }
@@ -2332,7 +2383,7 @@ impl World {
             heart: self.heart, time: self.time, quest: self.quest, repelled: self.repelled,
             glazes: self.glazes.iter().filter(|(k, _)| k.2 < LAND).map(|(k, v)| (*k, *v)).collect(), patterns: self.patterns, isles: self.isles, ver: 5, gear: self.gear,
             seed: self.seed, place: self.place.into(), course: self.course, known: self.known.iter().map(|(c, k)| (*c, *k)).collect(), lit: self.lit.iter().copied().collect(), pearls: self.pearls, extras: self.extras,
-            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned, crew: self.crew(), camps: self.all_camps(), loose: self.loose.range(..0).map(|(l, p)| (*l, *p)).collect(), mined: self.all_mined(),
+            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned, crew: self.crew(), camps: self.all_camps(), loose: self.loose.range(..0).map(|(l, p)| (*l, *p)).collect(), mined: self.all_mined(), pages: self.pages, stands: self.stands.iter().map(|(k, p)| (k.0, k.1, *p)).collect(), rules: self.rules,
         }
     }
     pub fn load(&mut self, s: &str) -> bool {
@@ -2347,6 +2398,9 @@ impl World {
         if s.ver < 4 { for t in self.tiles.values_mut().filter(|t| t.item == Item::Engine) { t.rot = 11; } }
         (self.camps, self.camp, self.isle) = (s.camps.into_iter().map(|(c, k)| (c, k.sound())).collect(), None, None);
         self.mined = s.mined.into_iter().filter(|m| m.1.len() <= crate::island::dig::MOST * 7).collect();
+        self.pages = s.pages & ((1 << lore::PAGES.len()) - 1);
+        self.rules = s.rules;
+        self.stands = s.stands.into_iter().map(|(c, n, p)| ((c, n), p.map(|x| x.min(lore::PAGES.len() as u8 - 1)))).collect();
         self.kegs.clear();
         self.kit = START;
         for (k, t) in s.kit.iter().enumerate().take(KIT) { self.kit[k] = (*t).clamp(START[k], 3); }
@@ -2757,6 +2811,38 @@ mod tests {
             assert!(w.pos.is_finite() && w.salvage.len() < 120 && w.stacks.len() < 12);
             assert!((0.0..=1.0).contains(&w.night()));
         }
+    }
+    #[test]
+    fn every_world_has_its_rules() {
+        let night = |danger: u8| { let mut w = World::new(5); w.set_rules(Rules { danger, ..Rules::default() }); w.time = 3.2; w.nightfall(); w.visits };
+        assert_eq!([night(0), night(1), night(2)], [0, 1, 2]);
+        // A calm world: no harm, no hunger, long days, and everything can be built for nothing.
+        let mut w = World::new(5);
+        let calm = Rules { danger: 0, day: 2, needs: 0, gratis: true };
+        w.set_rules(calm);
+        let (v, water, food, t) = (w.vigor, w.water, w.food, w.time);
+        w.wound(50.0);
+        for _ in 0..600 { w.step(1.0 / 60.0, &Input::default()); }
+        assert_eq!((w.vigor, w.water, w.food), (v, water, food));
+        assert!((w.time - t - 10.0 / (DAY_LEN * 2.0)).abs() < 1e-4);
+        assert!(PIECES.iter().all(|p| w.known(p.0) && w.price(p.0) == FREE));
+        let had = w.stock();
+        w.tool = 2;
+        w.piece = Piece::Deck.index();
+        let n = w.tiles.len();
+        w.pitch = -0.45;
+        w.place();
+        assert!(w.tiles.len() > n && w.stock() == had, "a deck for nothing");
+        w.undo();
+        assert_eq!((w.tiles.len(), w.stock()), (n, had), "and nothing comes back for it");
+        // The rules go with the save, and a save from before there were any plays as it always did.
+        let mut v = World::new(1);
+        assert!(v.load(&w.save()) && v.rules == calm);
+        let old = w.save().replace("\"rules\":", "\"other\":");
+        assert!(v.load(&old) && v.rules == Rules::default());
+        // Numbers out of range do no harm.
+        w.set_rules(Rules { danger: 9, day: 9, needs: 9, gratis: false });
+        assert_eq!(w.rules, Rules { danger: 2, day: 2, needs: 2, gratis: false });
     }
     #[test]
     fn repair_whole_lantern() {

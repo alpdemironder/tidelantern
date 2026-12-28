@@ -7,7 +7,9 @@ pub const LOOSE: i32 = 1000;
 /// Most that either may have.
 const MANY: usize = 400;
 /// One turn of a loose piece: 15 degrees.
-pub const TICK: f32 = std::f32::consts::PI / 12.0;
+pub const TICK: f32 = std::f32::consts::PI / 36.0;
+/// Pieces come to hand square to the player, to this near.
+const SQUARE: f32 = std::f32::consts::PI / 12.0;
 const REACH: f32 = 5.6;
 /// East, up, south on the grid it belongs to (up from the lowest deck of the raft, or from the sea), and the way it faces.
 pub type Pose = [f32; 4];
@@ -55,6 +57,8 @@ impl Item {
     /// Stands in or on the ground of an island.
     fn earthly(self) -> bool { matches!(self, Item::Winch | Item::DrillRig) }
 }
+/// A wall beside which things stand, or on which they hang: its middle, the way it faces, half its length, foot and top, half its thickness, whether it takes a nail, and whether it was here before.
+struct Face { m: Vec2, n: Vec2, half: f32, lo: f32, hi: f32, thick: f32, nail: bool, old: bool }
 impl EdgeKind {
     /// Height as built, and half its thickness.
     fn tall(self) -> f32 { match self { EdgeKind::Rail | EdgeKind::Picket => 1.0, EdgeKind::Gate => 1.2, EdgeKind::HalfWall => 1.2, _ => 2.36 } }
@@ -93,19 +97,33 @@ impl World {
     pub fn settled(&self) -> bool { self.camp.is_some() || self.loose.range(LOOSE..).next().is_some() }
     fn loose_piece(&self, l: i32) -> Option<Piece> { self.tiles.get(&(0, 0, l)).map(|t| item_piece(t.item)).or_else(|| self.edges.get(&(0, 0, l, 0)).map(|e| edge_piece(*e))) }
 
+    /// Walls near a place of the raft's frame: what has been built, and the stones of an old house.
+    fn faces(&self, land: bool, at: Vec2) -> Vec<Face> {
+        let mut all: Vec<Face> = self.edges.iter().filter(|(k, v)| (k.2 >= LAND) == land && v.stands()).map(|(k, v)| (k, v, self.edge_at(k))).filter(|e| e.2.distance_squared(at) < 60.0)
+            .map(|(k, v, m)| { let lo = self.floor_y(k.2); Face { m, n: self.edge_out(k), half: R * 0.5, lo, hi: lo + v.tall(), thick: v.thick(), nail: v.hangs(), old: false } }).collect();
+        if let (Some(i), true) = (&self.isle, land) {
+            let l = i.to(at);
+            for h in i.houses.iter().filter(|h| h.near(l)) {
+                all.extend(h.walls.iter().filter(|w| w.a.distance_squared(w.b) > 0.1).map(|w| {
+                    let (a, b, up) = (i.out(h.from(w.a)), i.out(h.from(w.b)), h.at.y - DECK_Y);
+                    Face { m: (a + b) * 0.5, n: (b - a).perp().normalize(), half: a.distance(b) * 0.5, lo: w.lo + up, hi: w.hi + up, thick: w.r, nail: w.nail, old: true }
+                }));
+            }
+        }
+        all
+    }
+
     // ---- looking --------------------------------------------------------------------
-    /// Where the look first meets a wall: how far off, the place on its face, the way the face points.
-    fn wall_hit(&self) -> Option<(f32, Vec3, Vec2)> {
+    /// Where the look first meets a wall: how far off, the place on its face, the way the face points, and whether things can hang there.
+    fn wall_hit(&self) -> Option<(f32, Vec3, Vec2, bool)> {
         let (e, d, land) = (self.eye(), self.look(), self.on_land());
-        self.edges.iter().filter(|(k, v)| (k.2 >= LAND) == land && v.hangs()).filter_map(|(k, v)| {
-            let (m, n) = (self.edge_at(k), self.edge_out(k));
-            if m.distance_squared(e.xz()) > 50.0 { return None; }
-            let side = if (e.xz() - m).dot(n) > 0.0 { n } else { -n };
+        self.faces(land, e.xz()).iter().filter(|f| f.nail || f.old).filter_map(|f| {
+            let side = if (e.xz() - f.m).dot(f.n) > 0.0 { f.n } else { -f.n };
             let toward = d.xz().dot(side);
             if toward > -0.02 { return None; }
-            let t = (m + side * v.thick() - e.xz()).dot(side) / toward;
+            let t = (f.m + side * f.thick - e.xz()).dot(side) / toward;
             let p = e + d * t;
-            ((0.05..REACH).contains(&t) && (p.xz() - m).perp_dot(n).abs() < R * 0.5 + 0.03 && (0.05..v.tall()).contains(&(p.y - self.floor_y(k.2)))).then_some((t, p, side))
+            ((0.05..REACH).contains(&t) && (p.xz() - f.m).perp_dot(f.n).abs() < f.half + 0.03 && (f.lo + 0.05..f.hi).contains(&p.y)).then_some((t, p, side, f.nail))
         }).min_by(|a, b| a.0.total_cmp(&b.0))
     }
     /// Tops that small things can stand on, near enough to reach: height, and the line and radius of it.
@@ -155,10 +173,10 @@ impl World {
         let turn = self.turn as f32 * TICK;
         let twist = if land { self.isle.as_ref().map_or(0.0, |i| i.rot) } else { 0.0 };
         // Facing the player, to the nearest turn on the grid.
-        let to_me = (((-d.x).atan2(-d.z) + twist) / TICK).round() * TICK - twist + turn;
+        let to_me = (((-d.x).atan2(-d.z) + twist) / SQUARE).round() * SQUARE - twist + turn;
         if piece.item().is_some_and(Item::hung) {
             return Some(match self.wall_hit() {
-                Some((_, p, n)) => (p, n.x.atan2(n.y), ""),
+                Some((_, p, n, nail)) => (p, n.x.atan2(n.y), if nail { "" } else { "Hang this on a whole wall" }),
                 None => (self.eye() + d * 2.4, to_me, "Hang this on a wall"),
             });
         }
@@ -194,14 +212,12 @@ impl World {
         }
         if !piece.always_free() {
             // Backs up against a wall or a rail close by.
-            for (k, v) in self.edges.iter().filter(|(k, v)| (k.2 >= LAND) == land && v.tall() > 0.0 && v.stands()) {
-                let base = self.floor_y(k.2);
-                if p.y > base + v.tall() || p.y + b.tall < base { continue; }
-                let (m, n) = (self.edge_at(k), self.edge_out(k));
-                let w = p.xz() - m;
-                let n = if w.dot(n) >= 0.0 { n } else { -n };
-                let need = b.r + v.thick() + 0.02;
-                if w.dot(n) < need && w.perp_dot(n).abs() < R * 0.5 + 0.1 {
+            for f in self.faces(land, p.xz()) {
+                if p.y > f.hi || p.y + b.tall < f.lo { continue; }
+                let w = p.xz() - f.m;
+                let n = if w.dot(f.n) >= 0.0 { f.n } else { -f.n };
+                let need = b.r + f.thick + 0.02;
+                if w.dot(n) < need && w.perp_dot(n).abs() < f.half + 0.1 {
                     let to = p.xz() + n * (need - w.dot(n));
                     (p.x, p.z) = (to.x, to.y);
                     wall = Some(n);
@@ -220,7 +236,7 @@ impl World {
     pub fn freely(&self) -> bool { let p = PIECES[self.piece].0; p.free() && (self.free || p.always_free() || self.below()) }
     pub fn set_free(&mut self, on: bool) {
         if self.free == on { return; }
-        if !PIECES[self.piece].0.always_free() { self.turn = if on { self.turn * 2 % 24 } else { self.turn / 2 % 12 }; }
+        if !PIECES[self.piece].0.always_free() { self.turn = if on { self.turn * 6 % 72 } else { self.turn / 6 % 12 }; }
         self.free = on;
     }
     fn to_pose(&self, p: Vec3, yaw: f32, land: bool) -> Pose {
@@ -262,16 +278,18 @@ impl World {
         let Some(b) = piece.item().map(Item::bulk) else {
             let n = self.off_dir(yaw_out(o[3]), l);
             let same = self.edges.keys().any(|k| (k.2 >= LAND) == land && (self.floor_y(k.2) - y).abs() < 1.0 && self.edge_at(k).distance(p) < 0.25 && self.edge_out(k).dot(n).abs() > 0.9);
-            return if same { TAKEN } else if self.afford(&piece.cost()) { "" } else { "Not enough salvage" };
+            return if same { TAKEN } else if self.afford(&self.price(piece)) { "" } else { "Not enough salvage" };
         };
         let item = piece.item().unwrap_or(Item::None);
         if let (Some(i), true) = (&self.isle, land) {
             let on_ground = !item.hung() && (self.foot(p, y + 0.1) - y).abs() < 0.03;
             let cut = y < i.land(c) - DECK_Y - 0.05;
             if on_ground && o[1] < 0.12 && !i.dry(c) { return "Too close to the water"; }
-            if on_ground && !cut && b.r + b.long > 0.3 && i.normal(c).y < 0.72 { return "The ground is too steep here"; }
+            // The floor of an old house is as good as any.
+            let boards = self.storey(p, y + 0.1).is_some_and(|f| (f - y).abs() < 0.03);
+            if on_ground && !cut && !boards && b.r + b.long > 0.3 && i.normal(c).y < 0.72 { return "The ground is too steep here"; }
             if item.earthly() {
-                if !on_ground || !cut && i.has_deck(c) { return "This stands on the ground"; }
+                if !on_ground || boards || !cut && i.has_deck(c) { return "This stands on the ground"; }
                 let wide = if item == Item::Winch { 1.9 } else { 1.0 };
                 if (0..8).any(|k| { let q = p + Vec2::from_angle(k as f32 * 0.785) * wide; (self.foot(q, y + 0.6) - y).abs() > 0.45 }) { return "Needs level ground"; }
                 if item == Item::Winch { if let Some(why) = i.refuses(self.shaft_at(o, 1)) { return why; } }
@@ -287,8 +305,9 @@ impl World {
                 lo < h2 - 0.02 && hi > l2 + 0.02 && self.spot(k.0, k.1, k.2).distance_squared(p) < 9.0 && gap(mine, self.line(k, t)) < (a.r + b.r) * 0.82
             });
             if hit { return TAKEN; }
+            if !item.hung() && self.faces(land, p).iter().any(|f| f.old && y < f.hi - 0.02 && y + b.tall > f.lo + 0.02 && gap(mine, (f.m, f.n.perp(), f.half)) < f.thick + b.r * 0.8) { return "A wall is in the way"; }
         }
-        if self.afford(&piece.cost()) { "" } else { "Not enough salvage" }
+        if self.afford(&self.price(piece)) { "" } else { "Not enough salvage" }
     }
     /// Sets down every ghost that can stand. True if any did.
     pub(super) fn place_free(&mut self, piece: Piece, ghosts: Vec<Ghost>) -> bool {
@@ -297,7 +316,7 @@ impl World {
             let Some(o) = g.pose else { continue };
             let l = match g.target { Target::Tile(k) => k.2, Target::Edge(e) => e.2 };
             if !g.ok || !self.check_free(piece, &o, l >= LAND).is_empty() { continue; }
-            self.pay(&piece.cost());
+            self.pay(&self.price(piece));
             self.loose.insert(l, o);
             match (piece.edge(), piece.item()) {
                 (Some(k), _) => { self.edges.insert((0, 0, l, 0), k); self.glazes.insert((0, 0, l, 0), self.glaze); }
@@ -357,7 +376,7 @@ impl World {
         let why = self.check(Piece::Dismantle, seen.0);
         if !why.is_empty() { return self.event("deny", why); }
         if self.take(seen.0, None).is_none() { return; }
-        self.give_all(&seen.1.cost());
+        self.give_all(&self.price(seen.1));
         self.hold(seen);
         self.swing = 1.0;
         self.event("turn", "");
@@ -374,7 +393,7 @@ impl World {
             // This one stands on the rim of its shaft.
             if piece == Piece::Winch { continue; }
             if piece.item().is_some_and(Item::hung) {
-                let held = self.edges.iter().any(|(e, k)| k.hangs() && (e.2 >= LAND) == land && { let (v, n, f) = (p - self.edge_at(e), self.edge_out(e), self.floor_y(e.2)); v.dot(n).abs() < 0.3 && v.perp_dot(n).abs() < 0.75 && (f..f + k.tall()).contains(&y) });
+                let held = self.faces(land, p).iter().any(|f| f.nail && { let v = p - f.m; v.dot(f.n).abs() < 0.3 && v.perp_dot(f.n).abs() < f.half + 0.12 && (f.lo..f.hi).contains(&y) });
                 if held { continue; }
             } else {
                 let small = piece.item().is_some_and(|i| i.dainty() && !i.flat());
@@ -389,7 +408,7 @@ impl World {
             self.edges.remove(&e);
             self.glazes.remove(&e);
             self.open.remove(&e);
-            for (s, c) in spill.iter_mut().zip(piece.cost()) { *s += c; }
+            for (s, c) in spill.iter_mut().zip(self.price(piece)) { *s += c; }
         }
         if spill != FREE { self.give_all(&spill); }
     }
@@ -455,7 +474,7 @@ mod tests {
         assert!(g.ok && g.pose.is_some(), "{}", g.why);
         w.turn_piece(false);
         let o = w.ghost().unwrap().pose.unwrap();
-        assert!((o[3] - g.pose.unwrap()[3] - TICK).abs() < 1e-3);
+        assert!((o[3] - g.pose.unwrap()[3] - TICK * 3.0).abs() < 1e-3);
         w.place();
         assert_eq!((w.loose.len(), w.decks()), (1, 37));
         let l = *w.loose.keys().next().unwrap();
@@ -471,8 +490,8 @@ mod tests {
         w.pos = vec3(3.0, 0.0, 0.0);
         hand(&mut w, Piece::Dismantle);
         assert_eq!(w.turnable(), Some(Target::Tile((0, 0, l))));
-        w.turn_placed(false);
-        assert!((w.loose[&l][3] - o[3] - TICK).abs() < 1e-3);
+        w.turn_placed(false, 3);
+        assert!((w.loose[&l][3] - o[3] - TICK * 3.0).abs() < 1e-3);
         let had = w.stock();
         w.lift();
         assert!(w.loose.is_empty() && !w.tiles.contains_key(&(0, 0, l)) && w.free && PIECES[w.piece].0 == Piece::Crate);

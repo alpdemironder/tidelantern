@@ -371,7 +371,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 PropKind::Lampweed => Id::Lampweed, PropKind::AirVent => Id::AirVent, PropKind::Clam => Id::Clam, PropKind::Kelp => Id::KelpTree, PropKind::Wreck => if p.pos.y > -4.0 { Id::Hulk } else { Id::Wreck },
                 PropKind::Beacon => Id::Beacon, PropKind::Tower => Id::Tower, PropKind::Rib => Id::Rib, PropKind::Skull => Id::Skull, PropKind::Berg => Id::Berg, PropKind::Trader => Id::Trader, PropKind::Jetty => Id::Jetty, PropKind::Needle => Id::Needle,
                 PropKind::Smoker => Id::Smoker, PropKind::Sponge => Id::Sponge, PropKind::SeaFan => Id::SeaFan, PropKind::Anemone => Id::Anemone, PropKind::Vault => Id::Vault, PropKind::Bell => Id::DiveBell,
-                PropKind::PitProp => Id::PitProp, PropKind::Track => Id::Track, PropKind::Cart => Id::Cart, PropKind::MineLamp => Id::MineLamp,
+                PropKind::PitProp => Id::PitProp, PropKind::Track => Id::Track, PropKind::Cart => Id::Cart, PropKind::MineLamp => Id::MineLamp, PropKind::Lectern => Id::Lectern, PropKind::Coffer => Id::Coffer,
             };
             let lift = if p.kind == PropKind::Chest { 0.18 } else { 0.0 };
             let size = p.scale * match p.kind { PropKind::Tiles => 1.9, PropKind::Bloom => 1.3, _ => 1.0 } * (1.0 - 0.10 * (p.shake * 18.0).sin().abs() * p.shake);
@@ -381,7 +381,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             let far = (o + p.pos).xz().distance(me_at.xz());
             if p.pos.y < -2.5 && far > 42.0 { continue; }
             // Nor what is down a mine, from far off.
-            if far > 24.0 && matches!(p.kind, PropKind::PitProp | PropKind::Track | PropKind::Cart | PropKind::MineLamp | PropKind::Chest) && p.pos.y < isle.land(p.pos.xz()) - 1.5 { continue; }
+            if far > 34.0 && matches!(p.kind, PropKind::Lectern | PropKind::Coffer) { continue; }
+            if far > 24.0 && matches!(p.kind, PropKind::PitProp | PropKind::Track | PropKind::Cart | PropKind::MineLamp | PropKind::Chest | PropKind::Lectern) && p.pos.y < isle.land(p.pos.xz()) - 1.5 { continue; }
             // The Tollkeeper breathes, and turns to whoever comes near.
             let m = if p.kind == PropKind::Trader { let v = me_at.xz() - (o + p.pos).xz(); let a = if v.length() < 14.0 { v.x.atan2(v.y) + std::f32::consts::PI } else { p.rot }; Mat4::from_translation(o + p.pos) * ry(a) * Mat4::from_scale(vec3(1.0, 1.0 + 0.012 * (t * 1.6).sin(), 1.0)) } else { m };
             main.add(id, m, Look { emi, anim, phase: n as f32 * 1.3, tint: Vec3::splat(0.92 + 0.16 * ((n * 37 % 17) as f32 / 17.0)) * if p.kind == PropKind::Coral { [vec3(3.4, 0.75, 0.7), vec3(2.0, 0.7, 2.6), vec3(3.2, 1.5, 0.5), vec3(0.8, 1.1, 2.4)][n / 2 % 4] } else { Vec3::ONE }, ..PLAIN });
@@ -402,6 +403,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 PropKind::Vault => Some((1.3, 6.0, vec3(0.3, 1.0, 0.8) * 1.6)),
                 PropKind::Bell => Some((1.5, 8.0, vec3(1.0, 0.78, 0.45) * 3.4)),
                 PropKind::Stone => Some((1.6, 7.0, vec3(0.25, 1.0, 0.8) * 2.2)),
+                PropKind::Lectern if p.id >= 60_100 => Some((1.4, 4.6, vec3(1.0, 0.60, 0.26) * 2.6 * flick(n as f32))),
                 PropKind::MineLamp => Some((1.5, 9.0, vec3(1.0, 0.66, 0.34) * 5.0 * flick(n as f32))),
                 _ => None,
             };
@@ -417,6 +419,32 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 }
             }
             if let Some((y, range, col)) = glow { lights.push(Light { pos: o + p.pos + Vec3::Y * y, range, col }); }
+        }
+        for p in isle.props.iter().filter(|p| p.kind == PropKind::Coffer && (o + p.pos).distance(me_at) < 34.0) {
+            // The lid swings up when it is opened.
+            let a = if p.hp > 0 { 0.0 } else { -1.85 * (1.0 - p.shake * p.shake) };
+            main.add(Id::CofferLid, Mat4::from_translation(o + p.pos) * ry(p.rot) * t3(0.0, 0.345, -0.25) * Mat4::from_rotation_x(a), PLAIN);
+        }
+        // Old houses: every stone close by, plain blocks from far off.
+        for h in &isle.houses {
+            let at = o + h.at;
+            let far = at.xz().distance(me_at.xz()) - h.reach;
+            let m = Mat4::from_translation(at) * ry(h.rot);
+            for (n, b) in h.bits.iter().enumerate() {
+                if b.fine && far > 26.0 { continue; }
+                let look = Look { tint: b.tint, emi: b.emi, phase: n as f32 * 0.7, anim: matches!(b.id, Id::PottedTree | Id::Fern | Id::FlowerBed) as i32 as f32, ..PLAIN };
+                let bm = m * b.m;
+                if far > 38.0 {
+                    if let Some(v) = b.plain {
+                        let half = vec3(if v.x < 0.0 { -v.x } else { crate::ruins::WIDE * 0.5 }, v.y.abs(), v.z);
+                        main.add(Id::Brick, bm * t3(0.0, v.y, 0.0) * Mat4::from_scale(half), look);
+                        continue;
+                    }
+                }
+                let id = match b.id { Id::RSlates if far > 30.0 => Id::FarSlates, Id::RThatch if far > 30.0 => Id::FarThatch, k => k };
+                main.add(id, if b.spin != 0.0 { bm * Mat4::from_rotation_z(t * b.spin * (0.6 + 1.6 * w.storm)) } else { bm }, look);
+            }
+            if far < 30.0 { for (n, (p, range, col)) in h.lamps.iter().enumerate() { lights.push(Light { pos: m.transform_point3(*p), range: *range, col: *col * flick(n as f32 * 1.7 + h.id as f32) }); } }
         }
         // Ore that shows in the walls, what burns, and what flies about.
         for (n, l) in isle.lumps.iter().enumerate().filter(|l| l.1.live && l.1.seen && (o + l.1.at).distance(me_at) < 26.0) {
@@ -645,7 +673,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     } else {
         let q = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(w.pitch);
         let mut e = w.eye();
-        e.y += (w.bob).sin() * 0.028;
+        e.y += (w.bob).sin() * 0.028 * w.sway;
         let afloat = !w.swimming && !w.ashore;
         let e = if afloat { e } else { out(e) };
         if w.swimming {
@@ -663,13 +691,15 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             let l = |p: Vec3| (p.xz() + w.place - i.at).extend(p.y).xzy();
             // Under the ground it keeps to the tunnel.
             let deep = i.land(l(cam).xz()) > cam.y + 0.1;
+            let near = i.house_at(l(cam).xz());
+            if near.is_some_and(|h| !h.solid(l(cam))) { let h = near.unwrap(); let free = (1..=24).take_while(|k| { let q = cam.lerp(c, *k as f32 / 24.0); let q = l(q); !h.solid(q) && !h.solid(q + Vec3::Y * 0.18) && !h.solid(q - Vec3::Y * 0.18) && !h.roofed(q) }).count(); c = cam.lerp(c, (free as f32 - 1.5).max(0.0) / 24.0); }
             if deep { let free = (1..=18).take_while(|k| { let q = cam.lerp(c, *k as f32 / 18.0); !i.solid(l(q)) && !i.solid(l(q) + Vec3::Y * 0.2) && !i.solid(l(q) - Vec3::Y * 0.2) }).count(); c = cam.lerp(c, (free as f32 - 1.0).max(0.0) / 18.0); }
             else { c.y = c.y.max(i.local(l(c).xz()) + 0.25); }
         }
         if !w.swimming && !w.dry(w.pos.xz()) { c.y = c.y.max(h(c.x, c.z) + 0.25); }
         c
     } else { cam };
-    let fov = if studio { fov } else if aspect < 1.0 { fov * 1.12 } else { fov } + if studio { 0.0 } else { 0.10 * w.sprint };
+    let fov = if studio { fov } else if aspect < 1.0 { fov * 1.12 * w.wide } else { fov * w.wide } + if studio { 0.0 } else { 0.10 * w.sprint };
     let size = Mat4::from_scale(Vec3::splat(crate::human::stature(me)));
     let model = if studio {
         raft * Mat4::from_translation(spot) * size
@@ -860,7 +890,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     });
     lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
     lights.truncate(8);
-        let cover = w.below() || !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
+        let cover = w.below() || w.indoors() || !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
     Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
 }
 /// What the player's hands are busy with.

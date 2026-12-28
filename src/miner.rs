@@ -44,7 +44,8 @@ impl World {
     /// The highest ground at a place that is not above `y`, in the raft's frame. In rock it is `y` itself.
     pub fn foot(&self, p: Vec2, y: f32) -> f32 {
         let g = self.isle.as_ref().map_or(-20.0, |i| { let l = i.to(p); if i.dug.bites.is_empty() { i.local(l) } else { i.floor_under(l, y + DECK_Y) } }) - DECK_Y;
-        self.platform(p, y).map_or(g, |f| f.max(g))
+        let g = self.platform(p, y).map_or(g, |f| f.max(g));
+        self.storey(p, y).map_or(g, |f| f.max(g))
     }
     /// The rock over a place, if there is any.
     pub fn roof(&self, p: Vec2, y: f32) -> Option<f32> { let i = self.isle.as_ref().filter(|i| !i.dug.bites.is_empty())?; i.roof_over(i.to(p), y + DECK_Y).map(|r| r - DECK_Y) }
@@ -55,8 +56,8 @@ impl World {
     pub fn sunk(&self) -> f32 { if !self.below() { return 0.0; } let p = self.pos.xz(); let i = self.isle.as_ref().unwrap(); smooth(0.8, 3.0, i.land(i.to(p)) - DECK_Y - self.pos.y) }
     /// The player has rock overhead.
     pub fn below(&self) -> bool { !self.swimming && self.roof(self.pos.xz(), self.pos.y + 0.6).is_some() }
-    /// Nothing solid between two places. Only asked where somebody has dug.
-    pub(super) fn clear(&self, a: Vec3, b: Vec3) -> bool { let n = (a.distance(b) / 0.22).ceil() as usize; (1..n).all(|k| !self.rock(a.lerp(b, k as f32 / n as f32))) }
+    /// Nothing solid between two places. Only asked where somebody has dug or built.
+    pub(super) fn clear(&self, a: Vec3, b: Vec3) -> bool { let n = (a.distance(b) / 0.22).ceil() as usize; (1..n).all(|k| { let p = a.lerp(b, k as f32 / n as f32); !self.rock(p) && !self.stones(p) }) }
     /// Keeps a standing player out of the walls of dug ground.
     pub(super) fn unstick(&self, p: Vec2, y: f32) -> Vec2 {
         if !self.worked(p) { return p; }
@@ -126,7 +127,7 @@ impl World {
         let loose = i.dig(b);
         let blast = b.kind() == dig::BLAST;
         let mut got = FREE;
-        for l in &loose { got[l.ore.thing() as usize] += 1 + (l.size > 0.36) as i32 + (self.kit[PICK] > 1 && self.rng.f() < 0.5) as i32; }
+        for l in &loose { got[l.ore.thing() as usize] += 1 + (l.size > 0.36) as i32 + (self.kit[PICK] > 1 && self.rng.f() < 0.5) as i32 + self.learned(3) as i32; }
         if blast { got[Thing::Slate as usize] += 6; } else if self.rng.f() < bulk * 0.55 { got[Thing::Slate as usize] += 1; }
         self.chip(b, if blast { 26 } else { 9 });
         self.give_all(&got);

@@ -132,6 +132,7 @@ impl World {
             else if floor - lo > POSTS { "Too far above the ground" }
             else if floor < 0.4 { "Too close to the water" }
             else if raft { "Too close to the raft" }
+            else if i.house_at(c).is_some() || i.houses.iter().any(|h| h.at.xz().distance(c) < h.reach + 1.2) { "An old house stands here" }
             else if i.cluttered(c) { "Clear this spot first" }
             else { "" })
     }
@@ -214,10 +215,10 @@ impl World {
         }.then_some(t)
     }
     /// Turns what already stands there.
-    pub fn turn_placed(&mut self, back: bool) {
+    pub fn turn_placed(&mut self, back: bool, notch: u8) {
         let Some(t) = self.turnable() else { return };
         let l = match t { Target::Tile(k) => k.2, Target::Edge(e) => e.2 };
-        if let Some(o) = self.loose.get_mut(&l) { o[3] = (o[3] + if back { -TICK } else { TICK }) % std::f32::consts::TAU; }
+        if let Some(o) = self.loose.get_mut(&l) { let by = TICK * notch.clamp(1, 18) as f32; o[3] = (o[3] + if back { -by } else { by }) % std::f32::consts::TAU; }
         else if let Target::Tile(k) = t {
             let t = self.tiles.get_mut(&k).unwrap();
             let by = if t.item == Item::Ramp { 2 } else { 1 };
@@ -228,7 +229,7 @@ impl World {
     }
     /// Turns the piece in hand.
     pub fn turn_piece(&mut self, back: bool) {
-        if self.freely() { self.turn = (self.turn + if back { 23 } else { 1 }) % 24; return; }
+        if self.freely() { let by = self.notch.clamp(1, 18); self.turn = (self.turn + if back { 72 - by } else { by }) % 72; return; }
         let p = PIECES[self.piece].0;
         let by = if p.edge().is_some() || p == Piece::Ramp { 2 } else { 1 };
         self.turn = (self.turn + if back { 12 - by } else { by }) % 12;
@@ -286,7 +287,7 @@ impl World {
     /// Sets up the camp of the island that has just come up. Water and crops went on without anyone there.
     pub(super) fn pitch_camp(&mut self) {
         let Some(c) = self.isle.as_ref().and_then(|i| self.camps.remove(&i.cell)) else { return };
-        let secs = if self.net.role == Role::Guest { 0.0 } else { ((self.time - c.seen) * DAY_LEN).clamp(0.0, 9000.0) };
+        let secs = if self.net.role == Role::Guest { 0.0 } else { ((self.time - c.seen) * self.day_len()).clamp(0.0, 9000.0) };
         self.camp = c.ground;
         self.loose.extend(c.loose);
         for (k, mut t) in c.tiles {
@@ -464,15 +465,12 @@ pub(super) mod tests {
         w.edges.insert(edge_key(k.0, k.1, k.2, 1), EdgeKind::Steps);
         w.glazes.insert(edge_key(k.0, k.1, k.2, 1), 2);
         let (camp, height) = (w.camp, w.isle.as_ref().unwrap().local(center(k.0, k.1)));
-        let (pos, cell, ground) = { let i = w.isle.as_ref().unwrap(); (i.pos, i.cell, i.raw.clone()) };
         let text = w.save();
         w.drop_isle();
         assert!(w.camp.is_none() && land_decks(&w) == 0 && w.edges.is_empty() && w.camps.len() == 1);
         w.time += 1.0;
-        let mut fresh = Island::new(999, 0, Biome::Crescent, Vec2::ZERO);
-        (fresh.h, fresh.cell, fresh.pos) = (ground, cell, pos);
-        w.isle = Some(fresh);
-        w.pitch_camp();
+        // The raft still lies beside it, so it comes up again by itself.
+        run(&mut w, 0.1, &Input::default());
         assert_eq!((w.camp, land_decks(&w), w.edges.len(), w.glazes.len(), w.camps.len()), (camp, 2, 1, 1, 0));
         assert_eq!(w.isle.as_ref().unwrap().local(center(k.0, k.1)), height);
         assert!(w.tiles[&k].grow >= 1.0, "the garden grew meanwhile");
@@ -521,9 +519,9 @@ pub(super) mod tests {
             let k = w.turnable().expect("the chair can be turned");
             let Target::Tile(k) = k else { panic!() };
             let rot = w.tiles[&k].rot;
-            w.turn_placed(false);
+            w.turn_placed(false, 3);
             assert_eq!(steps_of(w.tiles[&k].rot), (steps_of(rot) + 1) % 12);
-            w.turn_placed(true);
+            w.turn_placed(true, 3);
             assert_eq!(w.tiles[&k].rot, rot);
         }
         for a in 0..12 { assert_eq!(steps_of(rot_from(a)), a); }

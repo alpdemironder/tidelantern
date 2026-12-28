@@ -10,7 +10,10 @@ pub struct Game { w: World, r: Option<Renderer>, input: Input, orbit: Option<gla
     /// The player's own world, kept safe while they visit a friend's.
     home: Option<World>,
     /// Friends' characters as last built, and where their name tags go.
-    crew: Vec<(u8, human::Params)>, looks: Vec<String>, tags: Vec<(u8, glam::Vec3, f32)> }
+    crew: Vec<(u8, human::Params)>, looks: Vec<String>, tags: Vec<(u8, glam::Vec3, f32)>,
+    house_seen: String,
+    /// How wide this player sees, how much walking sways the view, and how far one press turns a loose piece.
+    taste: (f32, f32, u8) }
 
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
@@ -26,7 +29,7 @@ impl Game {
 impl Game {
     /// A game with nothing to draw on yet.
     pub fn bare(seed: u32) -> Game {
-        Game { w: World::new(crate::util::Rng(seed | 1).next()), r: None, input: Input::default(), orbit: None, studio: None, shoulder: false, me: human::DEFAULT, acc: 0.0, moved: false, size: (1, 1), home: None, crew: vec![], looks: vec![String::new(); 5], tags: vec![] }
+        Game { w: World::new(crate::util::Rng(seed | 1).next()), r: None, input: Input::default(), orbit: None, studio: None, shoulder: false, me: human::DEFAULT, acc: 0.0, moved: false, size: (1, 1), home: None, crew: vec![], looks: vec![String::new(); 5], house_seen: String::new(), taste: (1.0, 1.0, 3), tags: vec![] }
     }
     /// Starts a new world on the same screen. The renderer must then `forget` the old one.
     pub fn restart(&mut self, seed: u32) { self.home = None; self.w = World::new(crate::util::Rng(seed | 1).next()); self.acc = 0.0; self.orbit = None; self.studio = None; self.input = Input::default(); }
@@ -78,9 +81,11 @@ impl Game {
             while self.acc >= DT {
                 self.acc -= DT;
                 self.w.step(DT, &self.input);
+                self.w.step_houses();
             }
         }
         pub fn draw(&mut self) {
+            (self.w.wide, self.w.sway, self.w.notch) = self.taste;
             let view = match (self.studio, self.orbit) { (Some((at, shift)), _) => scene::Cam::Studio { at, shift }, (_, Some(o)) => scene::Cam::Orbit(o), _ => if self.shoulder { scene::Cam::Shoulder } else { scene::Cam::Eyes } };
             self.dress_crew();
             let s = scene::build(&self.w, view, &self.me, &self.crew, self.size.0 as f32 / self.size.1 as f32);
@@ -127,9 +132,20 @@ impl Game {
         pub fn test_kit(&mut self, kit: &[u8]) { for (k, t) in kit.iter().enumerate().take(KIT) { self.w.kit[k] = *t; } }
         pub fn set_piece(&mut self, p: usize) { self.w.piece = p.min(PIECES.len() - 1); self.w.turn = 0; }
         /// Turns the piece in hand, or what stands where the player looks if there is something.
-        pub fn rotate(&mut self, back: bool) { if self.w.turnable().is_some() { self.w.act(Act::Turn, [back as i32, 0, 0, 0, 0]); } else { self.w.turn_piece(back); } }
+        pub fn rotate(&mut self, back: bool) { if self.w.turnable().is_some() { self.w.act(Act::Turn, [back as i32, self.w.notch as i32, 0, 0, 0]); } else { self.w.turn_piece(back); } }
         /// Pieces go where the player points, not on the grid.
         pub fn set_free(&mut self, on: bool) { self.w.set_free(on); }
+        /// How this player likes it: how wide they see, how much walking sways the view, degrees that one press turns a loose piece.
+        pub fn set_taste(&mut self, wide: f32, sway: f32, degrees: f32) { self.taste = (wide.clamp(0.7, 1.4), sway.clamp(0.0, 1.0), (degrees / 5.0).round().clamp(1.0, 18.0) as u8); (self.w.wide, self.w.sway, self.w.notch) = self.taste; }
+        /// How this world is played. Friends cannot change it.
+        pub fn set_rules(&mut self, danger: u8, day: u8, needs: u8, gratis: bool) { self.w.set_rules(Rules { danger, day, needs, gratis }); }
+        /// Danger, length of days, hunger, and whether building is free.
+        pub fn rules(&self) -> Vec<u8> { let r = self.w.rules; vec![r.danger, r.day, r.needs, r.gratis as u8] }
+        /// The journal: chapters, and the pages that have been found.
+        pub fn lore(&self) -> String {
+            use crate::world::lore::*;
+            serde_json::to_string(&CHAPTERS.iter().enumerate().map(|(c, k)| serde_json::json!({ "name": k.name, "by": k.by, "lies": k.lies, "perk": k.perk, "pages": (0..LEAVES).map(|n| { let p = c * LEAVES + n; self.w.page_known(p).then_some(PAGES[p]) }).collect::<Vec<_>>() })).collect::<Vec<_>>()).unwrap_or_default()
+        }
         /// Takes up what is in view, to set it down elsewhere. A guest's own hand takes it at once.
         pub fn lift(&mut self) {
             let seen = if self.w.net.role == Role::Guest { self.w.in_view().filter(|s| s.1 != Piece::Deck) } else { None };
@@ -198,6 +214,37 @@ impl Game {
         self.w.pos = vec3(p.x, 0.0, p.y);
         self.w.pos.y = self.w.foot(p, y - DECK_Y + 0.5);
         (self.w.eye_y, self.w.yaw, self.w.pitch, self.w.ashore, self.w.swimming, self.w.grounded) = (self.w.pos.y + EYE, yaw - rot, pitch, true, false, true);
+    }
+    /// Test hook: an island with an old house of a kind (the `n`th found), the player at `x`, `z` of the house's own frame, `y` over its floor (in the air, with a sixth number), looking along a yaw of its own.
+    pub fn test_house(&mut self, k: usize, n: usize, at: Vec<f32>) -> String {
+        use crate::island::{plans::KINDS, *};
+        let kind = KINDS[k % KINDS.len()];
+        let name = format!("{kind:?} {n}");
+        if self.house_seen != name {
+            let all = BIOMES.into_iter().chain(RELICS).chain([Biome::Moorage]).chain(BIG).filter(|b| Island::homes_of(*b).contains(&kind));
+            let found = all.flat_map(|b| (1..12u32).map(move |s| (b, s * 97))).filter_map(|(b, s)| { let i = Island::new(77, s, b, glam::Vec2::ZERO); i.houses.iter().any(|h| h.kind == kind).then_some(i) }).nth(n);
+            let Some(mut i) = found else { return "none".into() };
+            i.at = glam::vec2(i.half + 30.0, 0.0);
+            i.pos = i.at;
+            i.beasts.clear();
+            (self.w.place, self.w.course, self.w.anchored) = (glam::Vec2::ZERO, 0.0, true);
+            self.w.hold_isle(i);
+            self.house_seen = name;
+        }
+        let i = self.w.isle.as_ref().unwrap();
+        let h = i.houses.iter().find(|h| h.kind == kind).unwrap();
+        // One number: in front of its book (0) or its chest (1), looking at it.
+        let at = if at.len() == 1 {
+            let (d, t) = if at[0] > 0.5 { h.chest.unwrap_or(h.desk) } else { h.desk };
+            let q = d.xz() + crate::util::spin(glam::vec2(0.0, 0.85), t);
+            vec![q.x, d.y, q.y, t, -0.55]
+        } else { at };
+        let (p, turn, y) = (i.out(h.from(glam::vec2(at[0], at[2]))), h.rot, h.at.y + at[1]);
+        let say = format!("{:?} floor {:.1} land {:.1}", i.biome, h.at.y, i.land(i.to(p)));
+        self.w.pos = vec3(p.x, 0.0, p.y);
+        self.w.pos.y = if at.len() > 5 { y - DECK_Y } else { self.w.foot(p, y - DECK_Y + 0.4) };
+        (self.w.eye_y, self.w.yaw, self.w.pitch, self.w.ashore, self.w.swimming, self.w.grounded) = (self.w.pos.y + EYE, at[3] + turn, at[4], true, false, true);
+        say
     }
     /// Test hook: puts the first veilray in front of the camera, tipped to show its back or its belly.
     pub fn test_ray(&mut self, belly: bool) {
@@ -280,7 +327,7 @@ impl Game {
                 "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock().to_vec(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
                 "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt().map(|(a, c, ok)| (a, c.to_vec(), ok)), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "deep": w.sunk(), "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "gratis": w.rules.gratis, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "deep": w.sunk(), "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()
@@ -331,7 +378,7 @@ impl Game {
         pub fn test_light(&mut self) { self.test_stock(); self.w.test_harvest(); }
         /// Costs in build menu order.
         pub fn costs(&self) -> String {
-            serde_json::to_string(&PIECES.iter().map(|p| (format!("{:?}", p.0), p.3.to_vec(), p.1, p.2)).collect::<Vec<_>>()).unwrap_or_default()
+            serde_json::to_string(&PIECES.iter().map(|p| (format!("{:?}", p.0), self.w.price(p.0).to_vec(), p.1, if self.w.rules.gratis { 0 } else { p.2 })).collect::<Vec<_>>()).unwrap_or_default()
         }
 }
 

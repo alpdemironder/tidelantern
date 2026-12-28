@@ -281,9 +281,15 @@ impl World {
             Act::Drink => self.drink(),
             Act::Trade => self.trade(n[0]),
             Act::Mark => self.set_mark((a[0], a[1])),
-            Act::Turn => self.turn_placed(a[0] != 0),
+            Act::Turn => self.turn_placed(a[0] != 0, a[1].clamp(0, 18) as u8),
             Act::Lift => self.lift(),
         }
+    }
+    /// How this world is played. Only its owner can change it.
+    pub fn set_rules(&mut self, r: Rules) {
+        if self.net.role == Role::Guest { return; }
+        self.rules = Rules { danger: r.danger.min(2), day: r.day.min(2), needs: r.needs.min(2), gratis: r.gratis };
+        self.net.dirty = true;
     }
     /// Says something to everybody aboard.
     pub fn say(&mut self, text: &str) {
@@ -463,7 +469,7 @@ impl World {
             b.tool = match pick[0] { 3 if b.kit[CUTTER] == 0 => 0, 4 if b.kit[PICK] == 0 => 0, t => t.min(4) as usize };
             b.arm = match pick[1] as usize { GLAIVES if b.kit[GLAIVE] > 0 => GLAIVES, CASTERS if b.kit[CASTER] > 0 => CASTERS, _ => LANCES };
             b.piece = (pick[2] as usize).min(PIECES.len() - 1);
-            b.turn = pick[3] % 24;
+            b.turn = pick[3] % 72;
             b.free = more[0];
             b.glaze = pick[4] % GLAZES as u8;
             b.fold = if matches!(pick[5], 2 | 3 | 6) { pick[5] } else { 1 };
@@ -628,7 +634,7 @@ impl World {
     pub(super) fn step_guest(&mut self, dt: f32, input: &Input) {
         self.clock += dt;
         if !self.net.ready { return; }
-        self.time += dt / DAY_LEN;
+        self.time += dt / self.day_len();
         self.swing = (self.swing - dt * 2.6).max(0.0);
         self.hurt = (self.hurt - dt * 1.4).max(0.0);
         self.flash = (self.flash - dt * 2.8).max(0.0);
@@ -647,7 +653,7 @@ impl World {
         self.step_world(0.0);
         if let Some(i) = &mut self.isle {
             for p in &mut i.props { p.shake = (p.shake - dt * 3.0).max(0.0); }
-            i.props.retain(|p| p.hp > 0 || p.shake > 0.0);
+            i.props.retain(|p| p.hp > 0 || p.shake > 0.0 || p.kind == PropKind::Coffer);
             i.rot = self.course;
             i.pos = spin(i.at - self.place, -self.course);
         }
@@ -769,10 +775,14 @@ impl World {
         self.rev += 1;
         (self.heart, self.quest, self.repelled, self.patterns) = (s.heart, s.quest, s.repelled, s.patterns);
         (self.pearls, self.extras, self.mark, self.crowned) = (s.pearls, s.extras, s.mark, s.crowned);
+        self.pages = s.pages;
+        self.rules = s.rules;
+        self.stands = s.stands.into_iter().map(|(c, n, p)| ((c, n), p)).collect();
         self.lit = s.lit.into_iter().collect();
         self.known = s.known.into_iter().collect();
         self.taken = s.taken.into_iter().map(|(c, d, v)| (c, (d, v))).collect();
         if let Some(i) = &mut self.isle { i.found = self.known.get(&i.cell) == Some(&3); }
+        self.yield_houses();
     }
     fn hear_fast(&mut self, b: &[u8]) {
         let mut e = Eye(b, false);
@@ -1002,9 +1012,67 @@ mod tests {
         p.host.net.dirty = true;
         p.run(1.5, &still(), &[]);
         assert!(p.guests[0].turnable().is_some());
-        p.guests[0].act(Act::Turn, [0; 5]);
+        p.guests[0].act(Act::Turn, [0, 3, 0, 0, 0]);
         p.run(1.5, &still(), &[]);
         assert_eq!((p.host.tiles[&k].rot, p.guests[1].tiles[&k].rot), (rot_from(1), rot_from(1)));
+    }
+    #[test]
+    fn rules_are_the_owners() {
+        let mut p = Party::new(2);
+        let calm = Rules { danger: 0, day: 0, needs: 0, gratis: true };
+        p.host.set_rules(calm);
+        p.run(3.0, &still(), &[]);
+        assert_eq!(p.guests[0].rules, calm);
+        p.guests[0].set_rules(Rules::default());
+        assert_eq!(p.guests[0].rules, calm, "a guest cannot change them");
+        // Nor does it feel hunger where the host does not.
+        let food = p.guests[0].food;
+        p.run(6.0, &still(), &[]);
+        assert_eq!(p.guests[0].food, food);
+    }
+    #[test]
+    fn friends_share_the_old_houses() {
+        use crate::island::plans::Kind;
+        let mut p = Party::new(2);
+        // A real place on the chart with an old house on it that has a door on the ground.
+        let mut land = [Biome::Highmeadow, Biome::Crescent, Biome::Redmesa].into_iter().map(crate::world::camp::tests::settler).find(|w| w.isle.as_ref().unwrap().houses.iter().any(|h| h.kind != Kind::Watchtower && h.chest.is_some())).expect("a house");
+        land.host("Ada", "");
+        p.host = land;
+        p.guests = (0..2).map(|k| World::visit(&format!("Guest {k}"), "abc", &format!("id{k}"), 100 + k as u32)).collect();
+        p.run(2.5, &still(), &[]);
+        let homes = |w: &World| w.isle.as_ref().unwrap().houses.iter().map(|h| (h.id, h.kind, h.at, h.walls.len(), h.bits.len())).collect::<Vec<_>>();
+        assert!(!homes(&p.host).is_empty());
+        for g in &p.guests { assert_eq!(homes(g), homes(&p.host)); }
+        // A guest stands before something in it, and uses it.
+        let front = |w: &World, chest: bool| {
+            let i = w.isle.as_ref().unwrap();
+            let h = i.houses.iter().find(|h| h.kind != Kind::Watchtower && h.chest.is_some()).unwrap();
+            let (d, t) = if chest { h.chest.unwrap() } else { h.desk };
+            let (at, q) = (i.out(h.from(d.xz() + spin(vec2(0.0, 0.8), t))), i.out(h.from(d.xz())));
+            (vec3(at.x, h.at.y + d.y - DECK_Y, at.y), (at.x - q.x).atan2(at.y - q.y))
+        };
+        let mut pearls = p.host.pearls;
+        for chest in [false, true] {
+            let (at, yaw) = front(&p.guests[0], chest);
+            let g = &mut p.guests[0];
+            (g.pos, g.vel, g.ashore, g.grounded, g.yaw, g.pitch, g.tool) = (at, Vec3::ZERO, true, true, yaw, -0.5, 0);
+            p.run(1.0, &still(), &[]);
+            assert_eq!(p.guests[0].prompt().map(|q| q.0).as_deref(), Some(if chest { "Open the chest" } else { "Read the book" }));
+            for w in p.guests.iter_mut().chain([&mut p.host]) { w.events.clear(); }
+            p.run(0.3, &still(), &[Input { interact: true, ..still() }]);
+            p.run(2.5, &still(), &[]);
+            let told = |w: &World, kind: &str| w.events.iter().filter(|e| e.kind == kind).count();
+            if chest {
+                assert_eq!((told(&p.guests[0], "treasure"), told(&p.guests[1], "treasure")), (1, 0), "{:?}", p.guests[0].events);
+                assert!(p.guests[0].prompt().is_none_or(|q| q.0 != "Open the chest"), "it is empty now");
+            } else {
+                assert_eq!((told(&p.guests[0], "page"), told(&p.guests[1], "page"), told(&p.host, "page")), (1, 0, 0), "the one who reads sees the page");
+                assert_eq!(p.host.pages.count_ones(), 2);
+                for g in &p.guests { assert_eq!((g.pages, g.stands.len()), (p.host.pages, 1), "the journal is everybody's"); }
+            }
+            assert!(p.host.pearls > pearls && p.guests.iter().all(|g| g.pearls == p.host.pearls));
+            pearls = p.host.pearls;
+        }
     }
     #[test]
     fn a_tunnel_is_the_same_for_everybody() {

@@ -171,7 +171,7 @@ impl World {
         }
     }
     /// How much a bite is softened.
-    pub(super) fn wound(&mut self, bite: f32) { self.vigor -= bite * [1.0, 0.67, 0.42][self.kit[VEST] as usize % 3]; self.hurt = 1.0; self.event("hurt", ""); }
+    pub(super) fn wound(&mut self, bite: f32) { if self.rules.danger == 0 { return; } self.vigor -= bite * [1.0, 0.67, 0.42][self.kit[VEST] as usize % 3] * if self.rules.danger > 1 { 1.5 } else { 1.0 }; self.hurt = 1.0; self.event("hurt", ""); }
     pub(super) fn step_arms(&mut self, dt: f32, i: &Input) {
         let press = i.action && !self.prev.action;
         self.tired -= dt;

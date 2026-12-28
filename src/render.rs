@@ -380,6 +380,11 @@ impl Renderer {
                 if px[k] < 1.5 && isle.old_ground()[y * nn + x] > 0.25 && (vec2(x as f32, y as f32) * CELL - isle.half).distance(c.xz()) < r { px[k] += 2.0; }
             }}
         }
+        for h in &isle.houses {
+            let (c, r) = (h.at.xz(), h.reach + 0.5);
+            let g = |v: f32| (((v + isle.half) / CELL).max(0.0) as usize).min(nn - 1);
+            for y in g(c.y - r)..=g(c.y + r) { for x in g(c.x - r)..=g(c.x + r) { let k = (y * nn + x) * 2 + 1; if px[k] % 2.0 < 0.5 && isle.housed(vec2(x as f32, y as f32) * CELL - isle.half) { px[k] += 1.0; } }}
+        }
         for (c, _) in &isle.decks {
             let g = ((*c + isle.half) / CELL).round();
             for dy in -2..=2i32 { for dx in -2..=2i32 {
