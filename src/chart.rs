@@ -1,0 +1,78 @@
+//! Where everything lies. The sea is endless: each cell of a wide grid holds at most one place, worked out from the world's seed.
+use crate::island::{Biome, BIOMES, RELICS};
+use glam::*;
+
+/// Metres between neighbouring cells of the chart.
+pub const CELL: f32 = 440.0;
+pub type Cell = (i32, i32);
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Place { Isle(Biome), Gyre }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Site { pub cell: Cell, pub at: Vec2, pub what: Place, pub seed: u32 }
+impl Site {
+    pub fn relic(&self) -> bool { matches!(self.what, Place::Isle(b) if RELICS.contains(&b)) }
+    pub fn kind(&self) -> String { match self.what { Place::Isle(b) => format!("{b:?}"), Place::Gyre => "Gyre".into() } }
+}
+fn mix(seed: u32, c: Cell, n: u32) -> u32 {
+    let mut h = seed ^ (c.0 as u32).wrapping_mul(0x9E37_79B1) ^ (c.1 as u32).wrapping_mul(0x85EB_CA77) ^ n.wrapping_mul(0xC2B2_AE3D);
+    for _ in 0..2 { h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D); h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39); }
+    h ^ (h >> 15)
+}
+fn unit(seed: u32, c: Cell, n: u32) -> f32 { (mix(seed, c, n) >> 8) as f32 / 16_777_216.0 }
+/// The old places lie round the start at growing distances, the Howl beyond them, the Moorage close by.
+pub fn landmarks(seed: u32) -> Vec<(Cell, Biome)> {
+    let base = unit(seed, (0, 0), 90) * std::f32::consts::TAU;
+    let ring = |turn: f32, d: f32| { let v = Vec2::from_angle(base + turn) * d; (v.x.round() as i32, v.y.round() as i32) };
+    let mut out: Vec<(Cell, Biome)> = RELICS.iter().enumerate().map(|(k, _)| {
+        let which = RELICS[(k + mix(seed, (0, 0), 91) as usize % 5) % 5];
+        (ring(k as f32 * 1.2566, [2.0, 3.0, 2.6, 4.0, 3.4][k]), which)
+    }).collect();
+    out.push((ring(0.63, 6.2), Biome::Howl));
+    out.push((ring(2.0, 1.0), Biome::Moorage));
+    out
+}
+pub fn site(seed: u32, c: Cell) -> Option<Site> {
+    let u = |n| unit(seed, c, n);
+    let put = |what, at| Some(Site { cell: c, at, what, seed: mix(seed, c, 7) });
+    // The first island lies just off the raft's drift.
+    if c == (0, 0) { return put(Place::Isle(Biome::Bellgrove), vec2(50.0, -125.0)); }
+    let at = vec2(c.0 as f32, c.1 as f32) * CELL + vec2(u(1) - 0.5, u(2) - 0.5) * 90.0;
+    if let Some((_, b)) = landmarks(seed).into_iter().find(|l| l.0 == c) { return put(Place::Isle(b), at); }
+    let near = c.0.abs().max(c.1.abs()) <= 1;
+    let roll = u(3);
+    let plain = Place::Isle(BIOMES[(mix(seed, c, 4) % 7) as usize]);
+    match roll {
+        r if near || r < 0.66 => put(plain, at),
+        r if r < 0.76 => put(Place::Gyre, at),
+        r if r < 0.83 => put(Place::Isle(Biome::Moorage), at),
+        r if r < 0.95 => put(Place::Isle(Biome::Bluehole), at),
+        _ => None,
+    }
+}
+pub fn cell_of(p: Vec2) -> Cell { let q = (p / CELL).round(); (q.x as i32, q.y as i32) }
+/// Every place within `far` cells, nearest first.
+pub fn around(seed: u32, p: Vec2, far: i32) -> Vec<Site> {
+    let c = cell_of(p);
+    let mut v: Vec<Site> = (-far..=far).flat_map(|y| (-far..=far).map(move |x| (c.0 + x, c.1 + y))).filter_map(|c| site(seed, c)).collect();
+    v.sort_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_world_has_all_places_well_apart() {
+        for seed in 1..400u32 {
+            let l = landmarks(seed);
+            for (n, a) in l.iter().enumerate() {
+                assert!(a.0 != (0, 0));
+                assert!(l[n + 1..].iter().all(|b| b.0 != a.0), "seed {seed}: two places in {:?}", a.0);
+                assert!(matches!(site(seed, a.0).unwrap().what, Place::Isle(b) if b == a.1));
+            }
+            for s in around(seed, Vec2::ZERO, 3) {
+                assert!(around(seed, s.at, 1).iter().all(|o| o.cell == s.cell || o.at.distance(s.at) > 240.0), "seed {seed}: crowded");
+            }
+        }
+    }
+}

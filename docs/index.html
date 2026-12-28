@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tidelantern: ocean survival on a copper raft</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Build a raft of copper and ceramic, sail an endless flooded world, dive its wrecks and relight the great lantern. Free for Android and in the browser.">
+<meta property="og:title" content="Tidelantern"><meta property="og:image" content="photos/raft.webp"><meta name="theme-color" content="#0c2a30">
+<style>
+@font-face{font-family:"Reem Kufi";src:url(ReemKufi-latin-1.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:Rubik;src:url(Rubik-latin-3.woff2) format("woff2");font-weight:300 900;font-display:swap}
+:root{color-scheme:dark;--ink:#f3ece0;--deep:#0c2a30;--soft:#b9d2cd;--jade:#6fe3c8;--amber:#ffbf6b;--line:rgba(190,235,225,.22)}
+*{box-sizing:border-box;margin:0}html{scroll-behavior:smooth}
+body{background:var(--deep);color:var(--ink);font:17px/1.6 Rubik,system-ui,sans-serif}
+img{display:block;width:100%;height:auto}a{color:var(--jade)}
+h1,h2{font-family:"Reem Kufi",Rubik,sans-serif;font-weight:700;line-height:1.05;text-wrap:balance}
+h1{font-size:clamp(52px,9vw,112px)}h2{font-size:clamp(30px,4vw,46px)}
+.hero{position:relative;min-height:min(100svh,900px);display:flex;align-items:flex-end;isolation:isolate}
+.hero img{position:absolute;inset:0;height:100%;object-fit:cover;object-position:60% 50%;z-index:-2}
+.hero::after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(0deg,var(--deep) 2%,rgba(12,42,48,.42) 30%,transparent 60%)}
+.in{width:min(1120px,100%);margin:0 auto;padding:0 24px}
+.hero .in{padding-block:48px 56px}.hero p{max-width:44ch;font-size:19px;margin:16px 0 28px;text-shadow:0 1px 6px rgba(6,28,34,.8)}
+.go{display:flex;flex-wrap:wrap;gap:12px}
+.go a{display:inline-flex;align-items:center;min-height:52px;padding:0 28px;border-radius:26px;font-weight:500;text-decoration:none}
+.a{background:var(--amber);color:#2b1703}.a:hover{background:#ffce8d}.b{border:1px solid var(--line);background:rgba(9,34,40,.7);color:var(--ink)}.b:hover{border-color:var(--jade)}
+a:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
+.go+small{display:block;margin-top:14px;color:var(--soft);font-size:14px}
+.duo{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:28px 56px;align-items:center;padding-block:72px}
+.duo:nth-of-type(odd){grid-template-columns:minmax(0,1fr) minmax(0,1.6fr)}.duo:nth-of-type(odd)>div{order:-1}.duo p{margin-top:14px;color:var(--soft);max-width:46ch}
+.shot{clip-path:polygon(22px 0,calc(100% - 22px) 0,100% 50%,calc(100% - 22px) 100%,22px 100%,0 50%)}
+.wide{margin-block:40px;position:relative}.wide img{max-height:78vh;object-fit:cover}.wide figcaption{padding-top:12px;color:var(--soft);font-size:15px}
+#get{padding-block:72px 88px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 56px;border-top:1px solid var(--line)}#get h2{grid-column:1/-1}
+#get h3{font-size:20px;font-weight:500;margin-bottom:8px}#get ol{padding-left:20px;margin-bottom:22px;color:var(--soft)}#get p{color:var(--soft);margin-bottom:22px}
+footer{border-top:1px solid var(--line);padding-block:26px;color:var(--soft);font-size:14px}
+@media(max-width:760px){.duo,.duo:nth-of-type(odd){grid-template-columns:minmax(0,1fr);padding-block:40px}.duo:nth-of-type(odd)>div{order:0}#get{grid-template-columns:minmax(0,1fr)}.go a{flex:1 1 200px;justify-content:center}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="hero"><img src="photos/raft.webp" width="1600" height="900" alt="A copper raft at dusk with a windmill, a lit arc lamp, a kiln and a sea chest"><div class="in">
+<h1>Tidelantern</h1>
+<p>The sea took the land and the great lantern went dark. Keep your raft afloat, pull in what drifts past, and light it again.</p>
+<div class="go"><a class="a" href="tidelantern.apk" download>Download for Android</a><a class="b" href="play/">Play in the browser</a></div>
+<small>Free. Version 0.9, 3.6 MB, Android 8 or later.</small></div></header>
+<main>
+<section class="in duo"><img class="shot" src="photos/hunt.webp" width="1600" height="900" loading="lazy" alt="Aiming a dart caster at a sail-backed lizard on a sandy hillside"><div><h2>Hunt, or be hunted</h2><p>Nine kinds of animal roam the islands. Some graze, some hide under the sand. Every hunter shows when it is about to strike, so watch it. Answer with a lance, a sweeping glaive or a caster that shoots burning and stunning darts.</p></div></section>
+<section class="in duo"><img class="shot" src="photos/bluehole.webp" width="1600" height="900" loading="lazy" alt="Riding a tow sled down to a diving bell and a sealed vault on the floor of the Blue Hole"><div><h2>Go down 30 metres</h2><p>Kelp forests, glow gardens, black chimneys, wrecks and drowned courts lie under the waves. Breathe at old diving bells, cut open sealed vaults and wear the deep collar before you try the Blue Hole.</p></div></section>
+<figure class="in wide"><img src="photos/ribs.webp" width="1600" height="900" loading="lazy" alt="A giant skeleton lying along a sandbank"><figcaption>The Old Ribs, one of five places with a dark beacon to light.</figcaption></figure>
+<section class="in duo"><img class="shot" src="photos/grove.webp" width="1600" height="900" loading="lazy" alt="A horned mirehorn and a stiltback on a windy green hill, with a ringed planet in the sky"><div><h2>Steer anywhere</h2><p>Take the wheel, set the sail and read the wind. The chart has no edge, and eight kinds of island wait on it, from mangrove marsh to drift ice.</p></div></section>
+<section class="in duo"><img class="shot" src="photos/diver.webp" width="1600" height="900" loading="lazy" alt="A keeper in a rust red diving suit and brass helmet beside the raft's wheel"><div><h2>Make it yours</h2><p>Choose your keeper's build, suit and helmet. Then raise the raft from 45 pieces, fill its crates, and run a dredge, a hothouse and an arc lamp off your own windmills.</p></div></section>
+<section class="in" id="get"><h2>Get the game</h2>
+<div><h3>Android</h3><ol><li>Download the app file.</li><li>Open it. Android asks once to allow installs from your browser.</li><li>Tap Install.</li></ol><div class="go"><a class="a" href="tidelantern.apk" download>Download for Android</a></div></div>
+<div><h3>Browser</h3><p>Nothing to install. Works with touch, or mouse and keyboard, in any browser with WebGL2. Your raft is saved in that browser.</p><div class="go"><a class="b" href="play/">Play in the browser</a></div></div></section>
+</main>
+<footer><div class="in">Tidelantern is written in Rust. Every photo on this page was taken in the game.</div></footer>
+</body>
+</html>

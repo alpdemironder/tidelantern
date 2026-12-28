@@ -1,0 +1,260 @@
+//! One running game: rules, camera and picture, behind the calls the page makes.
+//! The browser reaches it through wasm-bindgen, the Android app through `native`.
+use crate::{chart, human, island::PropKind, items::*, render::Renderer, scene, world::*};
+use glam::{vec3, Vec3Swizzles};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::prelude::*;
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct Game { w: World, r: Option<Renderer>, input: Input, orbit: Option<glam::Vec3>, studio: Option<(glam::Vec4, glam::Vec2)>, shoulder: bool, me: human::Params, acc: f32, moved: bool, size: (i32, i32) }
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+impl Game {
+    #[wasm_bindgen(constructor)]
+    pub fn new(ctx: web_sys::WebGl2RenderingContext, seed: u32, quality: i32) -> Result<Game, String> {
+        console_error_panic_hook::set_once();
+        let mut g = Game::bare(seed);
+        g.r = Some(Renderer::new(glow::Context::from_webgl2_context(ctx), quality.clamp(0, 2), &crate::mesh::models())?);
+        Ok(g)
+    }
+}
+impl Game {
+    /// A game with nothing to draw on yet.
+    pub fn bare(seed: u32) -> Game {
+        Game { w: World::new(crate::util::Rng(seed | 1).next()), r: None, input: Input::default(), orbit: None, studio: None, shoulder: false, me: human::DEFAULT, acc: 0.0, moved: false, size: (1, 1) }
+    }
+    /// Starts a new world on the same screen. The renderer must then `forget` the old one.
+    pub fn restart(&mut self, seed: u32) { self.w = World::new(crate::util::Rng(seed | 1).next()); self.acc = 0.0; self.orbit = None; self.studio = None; self.input = Input::default(); }
+    pub fn set_renderer(&mut self, r: Option<Renderer>) { self.r = r; }
+    pub fn wear(&mut self, p: &[f32]) { self.me = human::clean(p); }
+    /// Whether the last call to `step` moved the world.
+    pub fn stepped(&self) -> bool { self.moved }
+    pub fn renderer(&mut self) -> Option<&mut Renderer> { self.r.as_mut() }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl Game {
+        pub fn resize(&mut self, w: i32, h: i32) -> Result<(), String> {
+            self.size = (w.max(16), h.max(16));
+            self.r.as_mut().map_or(Ok(()), |r| r.resize(self.size.0, self.size.1))
+        }
+        pub fn input(&mut self, mx: f32, mz: f32, jump: bool, action: bool, interact: bool, sprint: bool) {
+            self.input = Input { mx, mz, jump, action, interact, sprint };
+        }
+        pub fn look(&mut self, dx: f32, dy: f32) {
+            if let Some((s, _)) = &mut self.studio {
+                s.x += dx;
+                s.y = (s.y + dy).clamp(-0.6, 0.35);
+            } else if let Some(o) = &mut self.orbit {
+                o.x += dx;
+                o.y = (o.y + dy).clamp(-1.2, 0.05);
+            } else {
+                self.w.yaw += dx;
+                self.w.pitch = (self.w.pitch + dy).clamp(-1.45, 1.45);
+            }
+        }
+        /// Fixed steps keep the simulation the same at any frame rate.
+        pub fn step(&mut self, dt: f32) {
+            const DT: f32 = 1.0 / 60.0;
+            self.acc = (self.acc + dt).min(0.25);
+        self.moved = self.acc >= DT;
+            while self.acc >= DT {
+                self.acc -= DT;
+                self.w.step(DT, &self.input);
+            }
+        }
+        pub fn draw(&mut self) {
+            let view = match (self.studio, self.orbit) { (Some((at, shift)), _) => scene::Cam::Studio { at, shift }, (_, Some(o)) => scene::Cam::Orbit(o), _ => if self.shoulder { scene::Cam::Shoulder } else { scene::Cam::Eyes } };
+            let s = scene::build(&self.w, view, &self.me, self.size.0 as f32 / self.size.1 as f32);
+            if let Some(r) = &mut self.r { r.frame(&self.w, &s); }
+        }
+        /// Rebuilds the player's body. Detail 0 to 2; 2 is slowest and meant for close-ups.
+        pub fn set_me(&mut self, p: &[f32], detail: u8) { self.me = human::clean(p); if let Some(r) = &mut self.r { r.set_human(&human::build(&self.me, detail)); } }
+        pub fn me_default(&self) -> Vec<f32> { human::DEFAULT.to_vec() }
+        /// Character screen on or off. `face` frames the head, otherwise the whole figure.
+        pub fn studio(&mut self, on: bool, face: bool, sx: f32, sy: f32) {
+            let turn = self.studio.map_or(0.35, |s| s.0.x);
+            self.studio = on.then(|| (if face { glam::vec4(turn, -0.02, 1.15, 1.595) } else { glam::vec4(turn, -0.06, 5.3, 0.92) }, glam::vec2(sx, sy)));
+        }
+        pub fn shoulder(&mut self, on: bool) { self.shoulder = on; }
+        pub fn photo(&mut self, on: bool) { self.orbit = on.then(|| vec3(self.w.yaw + self.w.course + 0.5, -0.22, 13.0)); }
+        pub fn zoom(&mut self, d: f32) { if let Some((s, _)) = &mut self.studio { s.z = (s.z * (1.0 + d)).clamp(0.7, 12.0); } else if let Some(o) = &mut self.orbit { o.z = (o.z * (1.0 + d)).clamp(5.0, 30.0); } }
+        pub fn set_tool(&mut self, t: usize) { self.w.tool = if t == 3 && self.w.kit[CUTTER] == 0 { 0 } else { t.min(3) }; }
+        pub fn next_arm(&mut self) { self.w.next_arm(); }
+        /// The pack, the open crate, the tools, and why each recipe cannot be made now.
+        pub fn pack(&self) -> String {
+            let w = &self.w;
+            let chest = w.chest.and_then(|k| w.tiles.get(&k)).and_then(|t| Some((format!("{:?}", t.item), t.bag.as_ref()?.0.clone())));
+            let (made, used) = w.power();
+            serde_json::json!({ "pack": w.pack.0, "chest": chest, "kit": w.kit, "gear": w.gear, "stock": w.stock(), "why": (0..RECIPES.len()).map(|n| w.cannot(n)).collect::<Vec<_>>(), "ammo": w.ammo, "power": [made, used], "near": w.near_stations() }).to_string()
+        }
+        /// Names and recipes, which never change.
+        pub fn book(&self) -> String {
+            let r: Vec<_> = RECIPES.iter().map(|r| { let (kind, a, b) = match r.out { Out::Things(t, n) => (0, t as usize, n), Out::Kit(k, t) => (1, k, t as i32) }; serde_json::json!({ "g": r.group, "out": [kind, a, b], "cost": r.cost, "at": r.at as u8, "about": r.about }) }).collect();
+            serde_json::json!({ "things": ABOUT, "kit": KIT_NAMES, "start": START, "recipes": r }).to_string()
+        }
+        pub fn craft(&mut self, n: usize) { self.w.craft(n); }
+        pub fn shift(&mut self, side: usize, i: usize, to: usize, j: usize, n: i32) { self.w.shift(side.min(1), i, to.min(1), j, n); }
+        pub fn send_slot(&mut self, side: usize, i: usize) { self.w.send(side.min(1), i); }
+        pub fn stow(&mut self) { self.w.stow(); }
+        pub fn tidy(&mut self, side: usize) { self.w.tidy(side.min(1)); }
+        pub fn toss(&mut self, side: usize, i: usize, n: i32) { self.w.toss(side.min(1), i, n); }
+        pub fn use_slot(&mut self, side: usize, i: usize) { self.w.use_slot(side.min(1), i); }
+        pub fn shut_chest(&mut self) { self.w.chest = None; }
+        /// Test hook: freeze the body in a pose.
+        pub fn test_pose(&mut self, v: &[f32]) { let m = &mut self.w.moves; for (a, b) in [&mut m.run, &mut m.phase, &mut m.side, &mut m.air, &mut m.rise, &mut m.swim, &mut m.stroke, &mut m.go, &mut m.tilt].into_iter().zip(v) { *a = *b; } if let Some(s) = v.get(9) { self.w.swing = *s; } }
+        /// Test hook: plenty of everything.
+        pub fn test_stock(&mut self) { for (t, a) in ABOUT.iter().enumerate() { self.w.pack.0.push((t as u8, a.1)); } }
+        pub fn test_kit(&mut self, kit: &[u8]) { for (k, t) in kit.iter().enumerate().take(KIT) { self.w.kit[k] = *t; } }
+        pub fn set_piece(&mut self, p: usize) { self.w.piece = p.min(PIECES.len() - 1); self.w.turn = 0; }
+        pub fn rotate(&mut self) { self.w.turn = (self.w.turn + 1) % 6; }
+        pub fn undo(&mut self) { self.w.undo(); }
+        pub fn pick(&mut self) { self.w.pick(); }
+        pub fn anchor(&mut self) { self.w.anchor(); }
+        pub fn set_glaze(&mut self, g: u8) { self.w.glaze = g % GLAZES as u8; }
+        pub fn set_fold(&mut self, f: u8) { self.w.fold = if matches!(f, 2 | 3 | 6) { f } else { 1 }; }
+        pub fn eat(&mut self) { self.w.eat(); }
+        pub fn drink(&mut self) { self.w.drink(); }
+        pub fn save(&self) -> String { self.w.save() }
+        /// Swaps in a saved world. Everything drifting, biting or half done in the old one goes with it. A bad save changes nothing.
+        pub fn load(&mut self, s: &str) -> bool {
+            let mut w = World::new(crate::util::Rng(self.w.clock.to_bits() ^ 0x5bd1 | 1).next());
+            if !w.load(s) { return false; }
+            (w.tool, w.piece, w.glaze, w.fold) = (self.w.tool, self.w.piece, self.w.glaze, self.w.fold);
+            self.w = w;
+            self.acc = 0.0;
+            self.input = Input::default();
+            if let Some(r) = &mut self.r { r.forget(); }
+            true
+        }
+        /// Test hook: a veilray that attacks at once.
+        pub fn summon(&mut self) { self.w.spawn_ray(); if let Some(r) = self.w.rays.last_mut() { r.timer = 0.0; } }
+        /// Picture of one build piece, `n` pixels square; web/pieces.js turns these into the menu's picture sheet.
+        pub fn piece_icon(&mut self, i: usize, n: i32) -> Vec<u8> {
+            let (p, at) = (PIECES[i].0, vec3(0.0, 30.0, 0.0));
+            let mut s = scene::build(&self.w, scene::Cam::Orbit(vec3(0.0, -0.3, 13.0)), &self.me, 1.0);
+            s.ghost = scene::piece_batch(p, glam::Mat4::from_translation(at));
+            s.pal.sun_dir = vec3(-0.35, 0.75, 0.62).normalize();
+            let dir = if p.edge().is_some() { vec3(0.50, 0.30, 1.0) } else { vec3(0.62, 0.62, 1.0) }.normalize();
+            let (rise, wide) = if p == Piece::Sail { (2.4, 6.4) } else { (1.2, 3.4) };
+            let mid = at + vec3(0.0, rise, 0.0);
+            self.r.as_mut().and_then(|r| r.icon(&self.w, &s, mid + dir * 20.0, mid, wide, n).ok()).unwrap_or_default()
+        }
+    /// Test hook: puts the first veilray in front of the camera, tipped to show its back or its belly.
+    pub fn test_ray(&mut self, belly: bool) {
+        self.w.spawn_ray();
+        let (at, yaw) = (self.w.eye() + self.w.look() * 5.0, self.w.yaw);
+        if let Some(r) = self.w.rays.first_mut() { r.pos = at + vec3(0.0, DECK_Y, 0.0); r.yaw = yaw + 2.6; r.pitch = if belly { 1.1 } else { -0.7 }; }
+    }
+        /// Test hooks for reaching places quickly.
+        pub fn test_goto(&mut self, x: f32, z: f32) {
+            if let Some(i) = &mut self.w.isle { i.at.y = 0.0; i.pos.y = 0.0; }
+            self.w.pos = vec3(x, self.w.ground(glam::vec2(x, z)).max(-DECK_Y - 1.05), z);
+            self.w.eye_y = self.w.pos.y + EYE;
+            self.w.swimming = false;
+        }
+        pub fn test_isle(&mut self, n: u32) -> Vec<f32> {
+            self.w.isles = n;
+            self.w.spawn_isle(0.0);
+            let i = self.w.isle.as_ref().unwrap();
+            let s = i.props[0].pos;
+            vec![i.pos.x, i.pos.y, s.x + i.pos.x, s.z + i.pos.y]
+        }
+        /// Puts the player `back` metres from the nth prop or animal with this name, looking at it.
+        pub fn test_see(&mut self, name: &str, n: usize, back: f32, up: f32) -> bool {
+            let Some(i) = &self.w.isle else { return false };
+            let spots: Vec<glam::Vec3> = i.props.iter().filter(|p| format!("{:?}", p.kind) == name).map(|p| p.pos)
+                .chain(i.beasts.iter().filter(|b| format!("{:?}", b.kind) == name).map(|b| vec3(b.pos.x, i.local(b.pos), b.pos.y))).collect();
+            let Some(t) = spots.get(n) else { return false };
+            let o = vec3(i.pos.x, 0.0, i.pos.y); // set by test_isle, so the raft points north
+            let out = if t.xz().length() > 1.0 { t.xz().normalize() } else { glam::vec2(0.6, 0.8) };
+            let p = glam::vec2(t.x, t.z) + out.rotate(glam::vec2(0.5, 0.866)) * back;
+            let wet = t.y < -1.0;
+            let y = if wet { t.y.max(i.local(p)) + up } else { i.local(p).max(-DECK_Y - 1.0) };
+            self.w.pos = o + vec3(p.x, y - DECK_Y, p.y);
+            self.w.swimming = wet;
+            self.w.ashore = !wet;
+            self.w.eye_y = self.w.pos.y + EYE;
+            let v = o + *t + vec3(0.0, 0.8, 0.0) - (self.w.pos + vec3(0.0, EYE + DECK_Y, 0.0));
+            self.w.yaw = (-v.x).atan2(-v.z);
+            self.w.pitch = (v.y / v.length()).asin();
+            true
+        }
+        pub fn test_storm(&mut self, v: f32) { self.w.storm = v; }
+        pub fn gl_error(&self) -> u32 { self.r.as_ref().map_or(0, |r| r.gl_error()) }
+        /// Everything the HUD shows, as JSON. Also drains the event queue.
+        pub fn hud(&mut self) -> String {
+            let w = &mut self.w;
+            let ev = std::mem::take(&mut w.events);
+            let charge = if let Tether::Charging(c) = w.tether { c } else { 0.0 };
+            let near = w.rays.iter().filter(|r| r.state != RayState::Flee).map(|r| r.pos.xz().distance(w.pos.xz())).fold(99.0, f32::min);
+            // Clockwise angle from the view direction to a biting ray.
+            let threat = w.rays.iter().find(|r| r.state == RayState::Bite).map(|r| {
+                let v = r.pos.xz() - w.pos.xz();
+                v.x.atan2(-v.y) + w.yaw
+            });
+            let bearing = |p: glam::Vec2| { let v = p - w.pos.xz(); (v.x.atan2(-v.y) + w.yaw, v.length()) };
+            let isle = w.isle.as_ref().map(|i| { let b = bearing(i.pos); (i.name.clone(), format!("{:?}", i.biome), i.found || i.biome.title().is_some(), b.0, b.1, i.props.iter().find_map(|p| Some((bearing(i.out(p.pos.xz())).0, match p.kind { PropKind::Stone => "Pattern stone", PropKind::Beacon if !w.lit.contains(&i.cell) => "Beacon", PropKind::Trader => "Tollkeeper", PropKind::Needle => "Mother Lens", _ => return None })))) });
+            let home = bearing(glam::Vec2::ZERO);
+            let mark = w.mark.and_then(|c| chart::site(w.seed, c)).map(|s| { let b = bearing(w.from_world(s.at)); (b.0, b.1, s.kind(), w.known.get(&s.cell).copied().unwrap_or(0)) });
+            let wind = crate::util::spin(WIND, -w.course);
+            let ghosts = w.ghosts();
+            let ghost = ghosts.first();
+            serde_json::json!({
+                "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
+                "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt(), "quest": w.quest_text(), "q": w.quest,
+                "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+            }).to_string()
+        }
+        /// The sea chart, as JSON: the raft, the wind, and every charted place.
+        pub fn chart(&self) -> String {
+            let w = &self.w;
+            let sites: Vec<_> = w.charted().into_iter().map(|(s, k)| serde_json::json!({ "c": s.cell, "at": [s.at.x, s.at.y], "kind": s.kind(), "k": k, "relic": s.relic(), "lit": w.lit.contains(&s.cell) })).collect();
+            serde_json::json!({ "at": [w.place.x, w.place.y], "course": w.course, "wind": [WIND.x, WIND.y], "mark": w.mark, "crowned": w.crowned, "sites": sites }).to_string()
+        }
+        pub fn set_mark(&mut self, x: i32, y: i32) { self.w.set_mark((x, y)); }
+        pub fn trades(&self) -> String { serde_json::to_string(&TRADES.iter().map(|t| (t.0, t.1, t.2)).collect::<Vec<_>>()).unwrap_or_default() }
+        pub fn trade(&mut self, n: usize) { self.w.trade(n); }
+        /// Test hook: sails the raft at once to `off` metres south of the nth landmark (five old places by kind, then the Howl, the Moorage, a whirlpool).
+        pub fn test_sail(&mut self, n: usize, off: f32) -> String {
+            use crate::island::{Biome, RELICS};
+            let want = match n { 0..=4 => chart::Place::Isle(RELICS[n]), 5 => chart::Place::Isle(Biome::Howl), 6 => chart::Place::Isle(Biome::Moorage), _ => chart::Place::Gyre };
+            let Some(s) = chart::around(self.w.seed, glam::Vec2::ZERO, 9).into_iter().find(|s| s.what == want) else { return String::new() };
+            self.w.isle = None;
+            self.w.stacks.clear();
+            self.w.place = s.at + glam::vec2(0.0, off);
+            self.w.course = 0.0;
+            self.w.helm = false;
+            self.w.step(1.0 / 60.0, &Input::default());
+            format!("{:?} at {}", s.what, s.at)
+        }
+        pub fn test_set(&mut self, course: f32, sail: f32, time: f32) { self.w.course = course; self.w.sail = sail; self.w.time = time; }
+        pub fn test_giant(&mut self) { self.w.giant = Some((vec3(27.0, -1.0, -10.0), 0.0, 70.0)); }
+        pub fn test_light(&mut self) { self.test_stock(); self.w.test_harvest(); }
+        /// Costs in build menu order.
+        pub fn costs(&self) -> String {
+            serde_json::to_string(&PIECES.iter().map(|p| (format!("{:?}", p.0), p.3, p.1, p.2)).collect::<Vec<_>>()).unwrap_or_default()
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loading_leaves_the_old_world_behind() {
+        let mut g = Game::bare(5);
+        g.w.pack = Bag(vec![(0, 7), (1, 6)]);
+        g.w.pack.resize(16);
+        let kept = g.save();
+        g.summon();
+        for _ in 0..300 { g.step(0.05); }
+        g.w.pack = Bag::new(16);
+        let (tiles, time) = (g.w.tiles.len(), g.w.time);
+        assert!(!g.load("{}") && g.w.time == time && g.w.tiles.len() == tiles, "a bad save must change nothing");
+        assert!(g.load(&kept));
+        assert_eq!((g.w.pack.has(Thing::Copper), g.w.rays.len()), (7, 0));
+        assert_eq!(g.save(), kept);
+    }
+}

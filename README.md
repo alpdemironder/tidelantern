@@ -1,1 +1,76 @@
-# tidelantern
+# Tidelantern
+
+A first-person ocean survival game in Rust, drawn with WebGL2. The simulation, models, textures and renderer are all generated in code; there are no asset files.
+
+## Playing
+
+- New game opens the character screen: diving suit colours (canvas, metal, trim) and body. The helmet stays on and its glass is mirrored, so no face is shown. It is saved in the browser and can be changed from the menu.
+- Steering: a wheel, sails and an ember engine move the raft through an endless seeded sea. Wind, wake, running aground and whirlpools all act on it.
+- Sea chart (M): known places, wind, course line. Choose a place to put it on the compass.
+- Five old places (sunken city, drift ice, bone bank, lagoon, ship graveyard), each with a beacon that gives a lasting gift. The Tollkeeper trades pearls. All five beacons open the way into the Howl, the storm where the story ends.
+- Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Hunters show when they are about to strike.
+- Five kinds of sea bed: kelp forest, glow garden, ship graveyard, black chimneys and sunken court, and the Blue Hole, a shaft 30 m deep that needs a deep collar. Air vents and old diving bells refill the air bar. Vaults open to the cutter.
+- Pack and crates (I): 16 to 32 slots, 26 kinds of thing. Building and making use what is in the crates while you are aboard.
+- Making (J, or use a workbench, kiln or galley): 32 recipes for materials, tools, weapons, gear and food.
+- Weapons (2, again to change): lance with a wound-up lunge, glaive that sweeps, caster with three kinds of dart. Tools and weapons have better versions.
+- Machines run on windmills: condenser, hothouse, dredge, arc lamp.
+- Building: 45 entries in nine groups. Hold to keep building, T mirrors 2, 3 or 6 ways round the raft, C picks a colour, V copies the piece in view, Z undoes, R rotates.
+- G anchors, X shows your character, H opens the help page.
+
+## Build
+
+    rustup target add wasm32-unknown-unknown
+    cargo install wasm-bindgen-cli --version 0.2.131
+    ./build.sh        # writes dist/index.html, one page
+    cargo test        # simulation and model tests
+
+Serve `dist` over HTTP (`python3 -m http.server -d dist`) so saves persist. Opened from disk the game runs, but in testing its save did not always survive a reload.
+
+## Android
+
+    rustup target add aarch64-linux-android armv7-linux-androideabi
+    NDK=... BT=.../build-tools/36.0.0 PLATFORM=.../platforms/android-34 KEY=my.keystore KEY_PASS=... ./android/build.sh   # dist/tidelantern.apk
+
+Rules and renderer are the same Rust code, compiled for the phone's processor and drawing with OpenGL ES 3. The menus and gauges are `web/index.html` in a see-through WebView on top, with `android/shim.js` in place of the wasm module. Android 8 or later, no permissions. Keep the keystore: updates must be signed with the same one.
+
+## Layout
+
+| File | What it does |
+| --- | --- |
+| `src/world.rs` | Rules: raft, building, tether, veilrays, swimming, weather, survival, goals, saving |
+| `src/items.rs`, `src/keep.rs` | Things, bags and recipes; crates, making, machines, weapons |
+| `src/beasts.rs` | How animals live, hunt and flee |
+| `src/pose.rs` | The character's skeleton: strides, swimming, holding things |
+| `src/more.rs` | Models for stations, machines, weapons, newer animals and the sea bed |
+| `src/chart.rs` | The sea chart: which place lies in which 440 m cell |
+| `src/craft.rs` | Models for sailing and the new places |
+| `src/island.rs` | Procedural islands: height field, biomes, sea beds, plants, ruins, animals |
+| `src/mesh.rs` | Mesh builder, raft pieces, props |
+| `src/nature.rs` | Animals sculpted as distance fields, fur shells, trees grown branch by branch, rock |
+| `src/human.rs` | The character: 30 settings to a sculpted body, face, hair strands and diving suit |
+| `src/scene.rs` | World to instances, lights, time-of-day palette and grade |
+| `src/render.rs` | Render passes |
+| `src/shaders/` | GLSL |
+| `src/game.rs` | One running game, behind the calls the page makes |
+| `src/native.rs` | Android side: call queue, GL thread, JNI |
+| `android/` | Java window, manifest, icon, build script |
+| `web/index.html` | HUD, build menu, input, synthesised sound |
+| Saves | The running game saves itself under `tidelantern-1`; the player's own saves are `tidelantern-1-s-<id>`, listed in `tidelantern-1-list` |
+| `web/pieces.js` | Draws the build menu's pictures from the game's own models into `web/pieces.webp`; run it after changing a piece |
+
+## Rendering
+
+- Volumetric light: `vol.frag` marches the shadow map for sun shafts, adds lantern halos and the lens beam
+- Procedural instancing: `pads.vert`, `motes.vert`, `grass.vert` and `rain.vert` place everything from `gl_InstanceID`
+- Planar reflections: the scene is drawn mirrored in the water plane, then sampled in `water.frag`
+- Colour grading: `grade.frag`, lift / gamma / gain and saturation blended across day, dusk and night
+- PBR textures: `texgen.frag` draws 18 tileable layers at start (albedo, metalness, normal, roughness, occlusion)
+- Islands: `terrain.*` blends sand, moss and rock; `water.frag` adds shallows, caustics and breaking foam
+- Two shadow cascades, screen-space ambient occlusion (`ao.frag`, medium quality and up), storms with rain and lightning, underwater fog and light shafts
+- Grass: `grass.vert` lays three rings of tufts round the camera from the height field; stems are cut in `grass.frag`
+- Wind: one gust field (`windAt` in `common.glsl`) bends grass, trees, hair and drifting seeds together
+- Level of detail: twigs, half the leaves and fur shells are drawn only within 18 m; shadows and reflections never draw them
+
+## Download site
+
+`docs/` is a static site with the Android app and the browser version, made for GitHub Pages (Settings, Pages, branch `main`, folder `/docs`). After a release, copy `dist/tidelantern.apk` to `docs/` and `dist/index.html` to `docs/play/`. Fonts: Reem Kufi and Rubik, SIL Open Font License.

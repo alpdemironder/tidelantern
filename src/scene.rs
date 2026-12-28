@@ -1,0 +1,722 @@
+//! Turns the simulation into instance lists, lights and a colour palette.
+use crate::island::{Act, Biome, Deep, PropKind, Species, SIZE};
+use crate::mesh::Id;
+use crate::pose::{pose, Hold, Moves, Task};
+use crate::util::*;
+use crate::world::*;
+use glam::*;
+
+pub const INST: usize = 20;
+#[derive(Clone, Copy)]
+pub struct Look { pub tint: Vec3, pub emi: f32, pub anim: f32, pub phase: f32, pub dmg: f32, pub flash: f32 }
+pub const PLAIN: Look = Look { tint: Vec3::ONE, emi: 1.0, anim: 0.0, phase: 0.0, dmg: 0.0, flash: 0.0 };
+#[derive(Default)]
+/// Instances by model. Those near the eye come first and are counted, so they can be drawn in full detail.
+pub struct Batch(pub Vec<Vec<f32>>, pub Vec<i32>, pub Vec2, pub Vec<i32>);
+impl Batch {
+    pub fn new(eye: Vec2) -> Self { Batch(vec![vec![]; Id::Count as usize], vec![0; Id::Count as usize], eye, vec![0; Id::Count as usize]) }
+    pub fn add(&mut self, id: Id, m: Mat4, l: Look) {
+        let (a, b, c) = (m.row(0), m.row(1), m.row(2));
+        self.0[id as usize].extend([a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, l.tint.x, l.tint.y, l.tint.z, l.emi, l.anim, l.phase, l.dmg, l.flash]);
+        // Order: within 18 m, within 38 m, the rest.
+        let (d, k) = (vec2(a.w, c.w).distance(self.2), id as usize);
+        if d < 18.0 { self.0[k].rotate_right(20); self.1[k] += 1; self.3[k] += 1; }
+        else if d < 38.0 { let at = self.1[k] as usize * 20; self.0[k][at..].rotate_right(20); self.3[k] += 1; }
+    }
+}
+pub struct Light { pub pos: Vec3, pub range: f32, pub col: Vec3 }
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub sun_dir: Vec3, pub sun: Vec3, pub top: Vec3, pub hor: Vec3, pub glow: Vec3, pub night: f32,
+    pub lift: Vec3, pub gamma: Vec3, pub gain: Vec3, pub sat: f32, pub expo: f32,
+}
+/// The player's own body as drawn: in full from outside, otherwise only its shadow and reflection.
+pub struct Body { pub bones: [Mat4; crate::pose::BONES], pub model: Mat4, pub gait: Vec4, pub skin: Vec4, pub seen: bool }
+/// Where the picture is taken from.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cam {
+    Eyes,
+    Shoulder,
+    /// Yaw, pitch, distance around the raft.
+    Orbit(Vec3),
+    /// Character screen: yaw, pitch, distance, and the height looked at; `shift` slides the figure aside for the panel.
+    Studio { at: Vec4, shift: Vec2 },
+}
+pub struct Scene {
+    pub human: Option<Body>,
+    /// Tight shadow box: centre and half size.
+    pub focus: Option<(Vec3, f32)>,
+    pub main: Batch,
+    pub held: Batch,
+    pub ghost: Batch,
+    pub ghost_ok: bool,
+    pub lights: Vec<Light>,
+    pub cam: Vec3,
+    pub view: Mat4,
+    pub fov: f32,
+    pub pal: Palette,
+    pub beam: Option<(Vec3, Vec3)>,
+    pub raft: Mat4,
+    pub under: bool,
+    pub outside: bool,
+    pub cover: bool,
+    /// How strongly the island's own weather is felt, 0 to 1.
+    pub mood: f32,
+}
+/// Glaze colours the player can put on any piece.
+pub const GLAZE: [Vec3; GLAZES] = [Vec3::ONE, Vec3::new(1.25, 0.62, 0.50), Vec3::new(0.50, 0.86, 1.20), Vec3::new(1.22, 0.95, 0.46), Vec3::new(0.62, 1.10, 0.66), Vec3::new(0.52, 0.50, 0.66)];
+
+pub fn palette(w: &World) -> Palette {
+    let t = w.day_t();
+    let n = w.night();
+    let f = ((t - 0.10) / 0.65).clamp(0.0, 1.0);
+    let el = (f * std::f32::consts::PI).sin() * 0.78 + 0.05;
+    let az = (f * 2.0 - 1.0) * 0.95;
+    let day_dir = vec3(az.sin() * el.cos(), el.sin(), -az.cos() * el.cos());
+    let moon = vec3(0.62, 0.44, -0.66).normalize();
+    let low = 1.0 - smooth(0.10, 0.55, el); // golden near the horizon
+    let is_day = t > 0.10 && t < 0.75;
+    let day_i = smooth(0.0, 0.05, f) * smooth(1.0, 0.95, f);
+    let sun = vec3(5.4, 4.5, 3.3).lerp(vec3(6.2, 2.5, 1.05), low) * day_i;
+    let mix3 = |d: Vec3, k: Vec3, x: Vec3| d.lerp(k, low).lerp(x, n);
+    let calm = 1.0 - w.storm * 0.82;
+    Palette {
+        sun_dir: if is_day { day_dir } else { moon },
+        sun: if is_day { sun } else { vec3(0.30, 0.52, 0.66) * smooth(0.5, 1.0, n) } * calm,
+        top: mix3(vec3(0.045, 0.24, 0.42), vec3(0.09, 0.12, 0.27), vec3(0.008, 0.016, 0.040)),
+        hor: mix3(vec3(0.44, 0.66, 0.66), vec3(0.88, 0.40, 0.27), vec3(0.030, 0.075, 0.100)),
+        glow: mix3(vec3(1.1, 0.85, 0.55), vec3(1.7, 0.62, 0.22), vec3(0.06, 0.12, 0.15)),
+        night: n,
+        lift: mix3(vec3(0.0, 0.012, 0.018), vec3(0.018, 0.004, 0.030), vec3(0.0, 0.012, 0.030)),
+        gamma: mix3(vec3(1.02, 1.03, 1.0), vec3(1.04, 0.98, 1.0), vec3(0.96, 1.02, 1.08)),
+        gain: mix3(vec3(1.03, 1.0, 0.95), vec3(1.07, 0.98, 0.92), vec3(0.94, 1.02, 1.08)),
+        sat: mix3(Vec3::splat(1.04), Vec3::splat(1.08), Vec3::splat(1.06)).x,
+        expo: mix3(Vec3::splat(0.74), Vec3::splat(0.86), Vec3::splat(1.55)).x,
+    }
+}
+fn t3(x: f32, y: f32, z: f32) -> Mat4 { Mat4::from_translation(vec3(x, y, z)) }
+fn piece_mat(q: i32, r: i32, l: i32) -> Mat4 { let c = center(q, r); t3(c.x, l as f32 * LEVEL_H, c.y) }
+fn ry(a: f32) -> Mat4 { Mat4::from_rotation_y(a) }
+fn edge_mat(e: &EdgeKey) -> Mat4 {
+    let p = edge_mid(e);
+    // Models run along x facing z, so turn z onto the edge normal.
+    let n = dir_vec(e.3 as usize);
+    t3(p.x, e.2 as f32 * LEVEL_H, p.y) * ry(n.x.atan2(n.y))
+}
+fn rot_mat(r: u8) -> Mat4 { ry(-(30.0 + 60.0 * r as f32).to_radians()) }
+
+/// `orbit` is an outside camera for the photo mode: yaw, pitch, distance.
+pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Scene {
+    let orbit = match from { Cam::Orbit(o) => Some(o), Cam::Studio { at, .. } => Some(at.truncate()), _ => None };
+    let studio = matches!(from, Cam::Studio { .. });
+    let t = w.clock;
+    let mut pal = palette(w);
+    // The picture is drawn in the world's axes with the raft at the origin; the game thinks in the raft's own frame.
+    let course = if studio { 0.0 } else { w.course };
+    let turned = ry(course);
+    let out = |p: Vec3| turned.transform_point3(p);
+    let me_at = out(w.pos);
+    let mood = w.isle.as_ref().map_or(0.0, |i| 1.0 - smooth(34.0, 72.0, i.pos.distance(w.pos.xz())));
+    if let Some(i) = &w.isle {
+        let (top, hor, sun, sat) = match i.biome {
+            Biome::Shelf => (vec3(1.30, 1.10, 1.04), vec3(1.06, 1.04, 1.10), vec3(0.88, 0.94, 1.02), 0.84),
+            Biome::Shoals => (vec3(0.90, 0.92, 0.88), vec3(0.88, 0.90, 0.84), vec3(0.80, 0.82, 0.76), 0.80),
+            Biome::Ribs => (vec3(1.0, 0.95, 0.90), vec3(1.05, 0.98, 0.88), vec3(1.04, 1.0, 0.92), 0.92),
+            Biome::Howl => (vec3(0.70, 0.62, 0.86), vec3(0.60, 0.56, 0.80), vec3(0.80, 0.74, 0.92), 0.86),
+            Biome::Sporefen => (vec3(0.92, 1.0, 0.92), vec3(0.88, 0.97, 0.90), vec3(0.88, 0.92, 0.84), 0.95),
+            Biome::Emberfell => (vec3(1.05, 0.88, 0.80), vec3(0.92, 0.78, 0.70), vec3(0.92, 0.84, 0.76), 0.90),
+            Biome::Frostmere => (vec3(1.25, 1.08, 1.02), vec3(1.05, 1.02, 1.06), vec3(0.86, 0.92, 1.00), 0.86),
+            Biome::Saltcrown => (vec3(1.05, 1.0, 0.98), vec3(1.06, 0.97, 0.92), vec3(1.04, 0.97, 0.92), 1.0),
+            _ => (Vec3::ONE, Vec3::ONE, Vec3::ONE, 1.0),
+        };
+        pal.top *= Vec3::ONE.lerp(top, mood);
+        pal.hor *= Vec3::ONE.lerp(hor, mood);
+        pal.sun *= Vec3::ONE.lerp(sun, mood);
+        pal.sat *= 1.0 + (sat - 1.0) * mood;
+    }
+    if studio {
+        // Steady soft light from the side, whatever the time of day.
+        pal = Palette { sun_dir: vec3(0.62, 0.50, 0.60).normalize(), sun: vec3(3.7, 3.55, 3.35), top: vec3(0.10, 0.22, 0.34), hor: vec3(0.42, 0.50, 0.50), glow: vec3(0.8, 0.6, 0.4), night: 0.0,
+            lift: Vec3::ZERO, gamma: Vec3::ONE, gain: vec3(1.02, 1.0, 0.97), sat: 1.02, expo: 0.74 };
+    }
+    let pal = pal;
+    let (mut main, mut held, mut ghost) = (Batch::new(me_at.xz()), Batch::new(me_at.xz()), Batch::new(me_at.xz()));
+    let mut lights = vec![];
+    let sea = 1.0 + w.storm * 0.9;
+    let h = |x: f32, z: f32| wave_height(x + w.place.x, z + w.place.y, t) * sea - w.pool.map_or(0.0, |c| pool_dip((c - w.place - vec2(x, z)).length()));
+    let (a, b, c, d) = (h(2.5, 0.0), h(-2.5, 0.0), h(0.0, 2.5), h(0.0, -2.5));
+    let raft = t3(0.0, DECK_Y + (a + b + c + d) * 0.12, 0.0) * Mat4::from_rotation_z((a - b) * 0.045) * Mat4::from_rotation_x(-(c - d) * 0.045) * turned
+        // Leans out of a turn and lifts its bow with speed.
+        * Mat4::from_rotation_z(w.rudder * 0.022 * w.speed.clamp(0.0, 6.0) / 4.0) * Mat4::from_rotation_x(0.004 * w.speed.clamp(0.0, 7.0));
+    let heart_glow = [0.0, 0.7, 1.2, 3.0][w.heart];
+    let flick = |s: f32| 0.92 + 0.08 * (t * 7.0 + s * 3.0).sin() * (t * 3.1 + s).sin();
+    const AMBER: Vec3 = Vec3::new(1.0, 0.52, 0.18);
+
+    for (k, tile) in &w.tiles {
+        let m = raft * piece_mat(k.0, k.1, k.2);
+        let s = ((k.0 * 37 + k.1 * 91 + k.2 * 13) as f32 * 0.713).sin() * 0.06;
+        let glaze = GLAZE[tile.glaze as usize % GLAZES];
+        let look = Look { tint: glaze * (1.0 + s), dmg: (1.0 - tile.hp / tile.full()) * 0.85, ..PLAIN };
+        let paint = Look { tint: glaze, ..PLAIN };
+        let turn = ry((k.0 * 2 + k.1 * 3).rem_euclid(3) as f32 * std::f32::consts::TAU / 3.0);
+        main.add(Id::Deck, m * turn, look);
+        main.add(if k.2 == 0 { Id::Float } else { Id::Struts }, m, Look { tint: Vec3::ONE, ..look });
+        if tile.plated { main.add(Id::Plating, m, look); }
+        match tile.item {
+            Item::Heart => {
+                if studio { continue; }
+                main.add(Id::HeartBase, m, Look { dmg: if w.heart == 0 { 0.35 } else { 0.0 }, ..PLAIN });
+                let y = if w.heart >= 2 { 4.28 } else { 1.12 };
+                if w.heart < 2 { main.add(Id::HeartFrame, m, PLAIN); } else { main.add(Id::HeartTower, m, PLAIN); }
+                if w.heart >= 3 { main.add(Id::HeartLens, m, PLAIN); }
+                let r = [0.07, 0.13, 0.15, 0.20][w.heart];
+                let f = flick(1.0);
+                // The flame is a slowly turning ember cluster.
+                main.add(Id::Ember, m * t3(0.0, y - r * 1.6, 0.0) * ry(t * 0.4) * Mat4::from_scale(Vec3::splat(r * 4.2 * f)), Look { emi: 0.6 + heart_glow, tint: vec3(1.0, 1.15, 1.2), ..PLAIN });
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, y + 0.1, 0.0)), range: 5.0 + w.heart as f32 * 3.0, col: AMBER * (1.2 + heart_glow * 5.0) * f });
+            }
+            Item::Ramp => main.add(Id::Ramp, m * rot_mat(tile.rot), paint),
+            Item::Hammock => main.add(Id::Hammock, m * rot_mat(tile.rot), paint),
+            Item::Nook => { main.add(Id::Nook, m * rot_mat(tile.rot), paint); lights.push(Light { pos: m.transform_point3(vec3(-0.1, 0.95, 0.0)), range: 3.0, col: AMBER * 0.6 }); }
+            Item::Locker => main.add(Id::Locker, m * rot_mat(tile.rot), Look { emi: 0.4 + w.gear as f32 * 0.6, ..paint }),
+            Item::Banner => main.add(Id::Banner, m * rot_mat(tile.rot), Look { anim: 1.0, phase: k.0 as f32, ..paint }),
+            Item::Spinner => {
+                main.add(Id::SpinPost, m, PLAIN);
+                main.add(Id::SpinRotor, m * t3(0.0, 1.65, 0.0) * ry(t * (1.4 + w.storm * 4.0) + k.0 as f32), paint);
+            }
+            Item::Flare => {
+                main.add(Id::Flare, m * rot_mat(tile.rot), Look { emi: 0.15 + tile.grow, ..PLAIN });
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.9, 0.0)), range: 6.0, col: vec3(1.0, 0.32, 0.14) * 3.0 * tile.grow });
+            }
+            Item::Still => {
+                let r = rot_mat(tile.rot);
+                main.add(Id::Still, m * r, PLAIN);
+                main.add(Id::StillWater, m * t3(0.0, 0.52 + 0.08 * tile.grow, 0.0) * Mat4::from_scale(Vec3::splat(0.72 + 0.08 * tile.grow)), PLAIN);
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.3, 0.0)), range: 2.6, col: AMBER * 0.7 * flick(k.0 as f32) });
+            }
+            Item::Planter => {
+                main.add(Id::Planter, m * rot_mat(tile.rot), PLAIN);
+                let g = 0.25 + 0.75 * tile.grow;
+                let pm = m * t3(0.0, 0.46, 0.0) * Mat4::from_scale(Vec3::splat(g));
+                main.add(Id::Plant, pm, Look { anim: 1.0, phase: k.0 as f32 * 2.0, ..PLAIN });
+                if tile.grow > 0.6 {
+                    main.add(Id::Fruit, pm, Look { anim: 1.0, phase: k.0 as f32 * 2.0, emi: smooth(0.6, 1.0, tile.grow), ..PLAIN });
+                }
+            }
+            Item::Lantern => {
+                let lm = m * rot_mat(tile.rot);
+                main.add(Id::Lantern, lm, Look { emi: flick(k.1 as f32), ..PLAIN });
+                lights.push(Light { pos: lm.transform_point3(vec3(0.36, 1.40, 0.0)), range: 8.0, col: AMBER * 6.5 * flick(k.1 as f32) });
+            }
+            // The wheel always faces the bow.
+            Item::Helm => {
+                main.add(Id::Helm, m, paint);
+                main.add(Id::Wheel, m * t3(0.0, 1.00, 0.14) * Mat4::from_rotation_x(-0.42) * Mat4::from_scale(Vec3::splat(0.80)) * Mat4::from_rotation_z(-w.rudder * 1.9), paint);
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.5, -0.2)), range: 2.6, col: AMBER * 0.7 });
+            }
+            Item::Sail => {
+                main.add(Id::Mast, m, paint);
+                // The yard swings to meet the wind.
+                let wind = crate::util::spin(WIND, -w.course);
+                let a = ((-wind.x).atan2(-wind.y) * 0.5).clamp(-0.85, 0.85);
+                let set = w.sail.max(0.0);
+                let full = set * w.draw_of_wind();
+                main.add(Id::Yard, m * t3(0.0, 5.7, 0.0) * ry(a), paint);
+                main.add(Id::Cloth, m * t3(0.0, 5.7, 0.0) * ry(a) * Mat4::from_scale(vec3(0.75 + 0.25 * set, 0.12 + 0.88 * set, (0.15 + 0.85 * full) * (1.0 + 0.06 * (t * 2.3 + k.0 as f32).sin()))), Look { anim: if set > 0.05 { 0.0 } else { 1.0 }, phase: k.0 as f32, ..paint });
+            }
+            Item::Engine => {
+                let on = tile.grow > 0.0;
+                main.add(Id::Engine, m, Look { emi: if on { 0.7 + 1.6 * w.sail.max(0.0) * flick(k.1 as f32) } else { 0.05 }, ..paint });
+                let turning = if on { w.speed * 2.2 } else { 0.0 };
+                main.add(Id::Flywheel, m * t3(0.47, 0.62, 0.0) * Mat4::from_rotation_x(-t * turning), paint);
+                if on { lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.6, 0.7)), range: 4.5, col: vec3(1.0, 0.40, 0.12) * (1.0 + 2.5 * w.sail.max(0.0)) }); }
+            }
+            Item::Bench => { main.add(Id::Bench, m * rot_mat(tile.rot), paint); lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.3, 0.0)), range: 2.8, col: AMBER * 0.8 }); }
+            Item::Kiln => { main.add(Id::Kiln, m * rot_mat(tile.rot), Look { emi: flick(k.0 as f32), ..paint }); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.0, 0.5, 0.7)), range: 4.0, col: vec3(1.0, 0.40, 0.12) * 2.2 * flick(k.0 as f32) }); }
+            Item::Galley => { main.add(Id::Galley, m * rot_mat(tile.rot), Look { emi: flick(k.1 as f32), ..paint }); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.0, 0.4, 0.7)), range: 3.0, col: vec3(1.0, 0.42, 0.14) * 1.4 }); }
+            Item::Mill => { main.add(Id::Mill, m, paint); main.add(Id::MillRotor, m * t3(0.0, 1.05, 0.0) * ry(t * (1.8 + w.storm * 4.0) + k.0 as f32), PLAIN); }
+            Item::Condenser => { main.add(Id::Condenser, m * rot_mat(tile.rot), Look { emi: 0.15 + w.flow * (0.4 + 0.12 * tile.grow), ..paint }); }
+            Item::Hothouse => { main.add(Id::Hothouse, m * rot_mat(tile.rot), Look { emi: 0.10 + w.flow * (0.35 + tile.grow / 6.0), ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.9, 0.0)), range: 3.4, col: vec3(1.0, 0.65, 0.85) * 1.6 * w.flow }); }
+            Item::Dredge => main.add(Id::Dredge, m * rot_mat(tile.rot) * t3(0.0, 0.015 * w.flow * (t * 11.0).sin(), 0.0), paint),
+            Item::ArcLamp => { let on = tile.grow * (0.94 + 0.06 * (t * 21.0).sin()); main.add(Id::ArcLamp, m, Look { emi: 0.05 + on, ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 2.05, 0.0)), range: 13.0, col: vec3(0.72, 0.92, 1.0) * 11.0 * on }); }
+            Item::Crate => main.add(Id::Crate, m * rot_mat(tile.rot), paint),
+            Item::Hold => main.add(Id::Hold, m * rot_mat(tile.rot), paint),
+            Item::Table => main.add(Id::Table, m * rot_mat(tile.rot), paint),
+            Item::Fern => main.add(Id::Fern, m, Look { anim: 1.0, phase: k.0 as f32, ..paint }),
+            Item::None => {}
+        }
+        if tile.steel { main.add(Id::Armour, m, paint); }
+        if tile.canopy { main.add(roof_id(tile.roof), m, paint); }
+    }
+    for (e, k) in &w.edges {
+        let look = Look { tint: GLAZE[w.glazes.get(e).copied().unwrap_or(0) as usize % GLAZES], ..PLAIN };
+        let m = raft * edge_fix(w, e, *k);
+        main.add(edge_id(*k), m, look);
+        if *k == EdgeKind::Door {
+            let a = if w.open.contains(e) { 1.75 } else { 0.0 };
+            main.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0) * ry(a), look);
+        }
+    }
+    if let Some(isle) = &w.isle {
+        let o = { let p = isle.at - w.place; vec3(p.x, 0.0, p.y) };
+        for (n, p) in isle.props.iter().enumerate() {
+            let id = match p.kind {
+                PropKind::BellTree => Id::BellTree, PropKind::Spire => Id::Spire, PropKind::Column => Id::Column, PropKind::Arch => Id::RuinArch, PropKind::RingRuin => Id::RingRuin,
+                PropKind::Boulder => Id::Boulder, PropKind::Vein => Id::Vein, PropKind::Reeds => Id::Reeds, PropKind::Tiles => Id::Shell, PropKind::Bloom => Id::Ember,
+                PropKind::GlassNode => Id::GlassNode, PropKind::Chest => Id::Capsule, PropKind::Stone => Id::Stone, PropKind::Coral => if n % 2 == 0 { Id::CoralA } else { Id::CoralB },
+                PropKind::Puffcap => Id::Puffcap, PropKind::FanTree => Id::FanTree, PropKind::RimeTree => Id::RimeTree, PropKind::FireVent => Id::FireVent, PropKind::SaltSpire => Id::SaltSpire,
+                PropKind::Lampweed => Id::Lampweed, PropKind::AirVent => Id::AirVent, PropKind::Clam => Id::Clam, PropKind::Kelp => Id::KelpTree, PropKind::Wreck => if p.pos.y > -4.0 { Id::Hulk } else { Id::Wreck },
+                PropKind::Beacon => Id::Beacon, PropKind::Tower => Id::Tower, PropKind::Rib => Id::Rib, PropKind::Skull => Id::Skull, PropKind::Berg => Id::Berg, PropKind::Trader => Id::Trader, PropKind::Jetty => Id::Jetty, PropKind::Needle => Id::Needle,
+                PropKind::Smoker => Id::Smoker, PropKind::Sponge => Id::Sponge, PropKind::SeaFan => Id::SeaFan, PropKind::Anemone => Id::Anemone, PropKind::Vault => Id::Vault, PropKind::Bell => Id::DiveBell,
+            };
+            let lift = if p.kind == PropKind::Chest { 0.18 } else { 0.0 };
+            let size = p.scale * match p.kind { PropKind::Tiles => 1.9, PropKind::Bloom => 1.3, _ => 1.0 } * (1.0 - 0.10 * (p.shake * 18.0).sin().abs() * p.shake);
+            let m = Mat4::from_translation(o + p.pos + Vec3::Y * lift) * ry(p.rot) * Mat4::from_scale(Vec3::splat(size));
+            let (emi, anim) = match p.kind { PropKind::BellTree => (1.0, 1.0), PropKind::Puffcap | PropKind::Lampweed | PropKind::FanTree | PropKind::RimeTree => (1.0, 1.0), PropKind::Kelp => (0.5, 1.0), PropKind::Smoker | PropKind::Sponge | PropKind::SeaFan => (1.0, 1.0), PropKind::Anemone => (0.8 + pal.night, 1.0), PropKind::Reeds | PropKind::Coral => (0.6 + pal.night, 1.0), PropKind::GlassNode => (0.5 + pal.night * 1.4, 0.0), PropKind::Beacon => (if w.lit.contains(&isle.cell) { 3.0 } else { 0.12 }, 0.0), PropKind::Needle => (if w.crowned { 3.4 } else { 0.25 + 0.2 * (t * 1.3).sin() }, 0.0), _ => (0.9, 0.0) };
+            // Under water nothing is seen past the haze.
+            if p.pos.y < -2.5 && (o + p.pos).xz().distance(me_at.xz()) > 42.0 { continue; }
+            // The Tollkeeper breathes, and turns to whoever comes near.
+            let m = if p.kind == PropKind::Trader { let v = me_at.xz() - (o + p.pos).xz(); let a = if v.length() < 14.0 { v.x.atan2(v.y) + std::f32::consts::PI } else { p.rot }; Mat4::from_translation(o + p.pos) * ry(a) * Mat4::from_scale(vec3(1.0, 1.0 + 0.012 * (t * 1.6).sin(), 1.0)) } else { m };
+            main.add(id, m, Look { emi, anim, phase: n as f32 * 1.3, tint: Vec3::splat(0.92 + 0.16 * ((n * 37 % 17) as f32 / 17.0)) * if p.kind == PropKind::Coral { [vec3(3.4, 0.75, 0.7), vec3(2.0, 0.7, 2.6), vec3(3.2, 1.5, 0.5), vec3(0.8, 1.1, 2.4)][n / 2 % 4] } else { Vec3::ONE }, ..PLAIN });
+            let glow = match p.kind {
+                PropKind::BellTree if false => Some((3.6 * p.scale, 8.0, vec3(1.0, 0.55, 0.32) * 7.0 * pal.night.max(w.storm * 0.6))),
+                PropKind::Bloom => Some((0.7, 4.5, vec3(1.0, 0.35, 0.12) * 1.6)),
+                PropKind::Chest => Some((0.6, 4.5, vec3(0.2, 1.0, 0.8) * 1.4)),
+                PropKind::Puffcap if false => Some((2.2 * p.scale, 6.0, vec3(0.2, 1.0, 0.75) * 3.5 * pal.night)),
+                PropKind::FireVent => Some((1.6 * p.scale, 7.0, vec3(1.0, 0.32, 0.08) * 5.0 * flick(n as f32))),
+                PropKind::AirVent => Some((0.8, 5.0, vec3(0.3, 0.9, 1.0) * 1.6)),
+                PropKind::Clam => Some((0.4, 3.0, vec3(1.0, 0.75, 0.9) * 1.2)),
+                PropKind::Beacon if w.lit.contains(&isle.cell) => Some((3.6, 16.0, vec3(1.0, 0.72, 0.36) * 14.0 * flick(n as f32))),
+                PropKind::Needle => Some((10.5, if w.crowned { 26.0 } else { 12.0 }, if w.crowned { vec3(1.0, 0.75, 0.40) * 40.0 } else { vec3(0.55, 0.30, 1.0) * 6.0 })),
+                PropKind::Trader => Some((2.6, 9.0, AMBER * 6.0 * flick(3.0))),
+                PropKind::Jetty => Some((1.9, 8.0, AMBER * 4.0 * (0.25 + pal.night) * flick(n as f32))),
+                PropKind::Smoker => Some((2.2 * p.scale, 4.5, vec3(1.0, 0.32, 0.08) * 2.4 * flick(n as f32))),
+                PropKind::Anemone => Some((0.6, 3.2, vec3(0.75, 0.35, 1.0) * 1.3)),
+                PropKind::Vault => Some((1.3, 6.0, vec3(0.3, 1.0, 0.8) * 1.6)),
+                PropKind::Bell => Some((1.5, 8.0, vec3(1.0, 0.78, 0.45) * 3.4)),
+                PropKind::Stone => Some((1.6, 7.0, vec3(0.25, 1.0, 0.8) * 2.2)),
+                _ => None,
+            };
+            if p.kind == PropKind::Smoker {
+                for k in 0..6 { let f = (t * 0.10 + k as f32 / 6.0 + n as f32 * 0.37).fract(); let y = 2.3 * p.scale + f * 5.0; let a = k as f32 * 2.4 + t * 0.5; main.add(Id::Bubble, Mat4::from_translation(o + p.pos + vec3(a.cos() * f * 0.7, y, a.sin() * f * 0.7)) * Mat4::from_scale(Vec3::splat(0.12 + 0.35 * f)), Look { tint: Vec3::splat(0.10), emi: 0.0, ..PLAIN }); }
+            }
+            if p.kind == PropKind::AirVent {
+                for k in 0..14 {
+                    let f = (t * 0.16 + k as f32 / 14.0 + n as f32 * 0.37).fract();
+                    let y = 0.5 + f * (-p.pos.y - 0.6).max(0.5);
+                    let a = k as f32 * 2.4 + t * 1.3;
+                    main.add(Id::Bubble, Mat4::from_translation(o + p.pos + vec3(a.cos() * (0.08 + 0.3 * f), y, a.sin() * (0.08 + 0.3 * f))) * Mat4::from_scale(Vec3::splat(0.05 + 0.09 * f + 0.03 * (k % 3) as f32)), PLAIN);
+                }
+            }
+            if let Some((y, range, col)) = glow { lights.push(Light { pos: o + p.pos + Vec3::Y * y, range, col }); }
+        }
+        for (n, c) in isle.beasts.iter().enumerate() {
+            let up = isle.normal(c.pos);
+            let ph = n as f32 * 1.7;
+            let (id, size, stride) = match c.kind {
+                Species::Crab => (Id::Crab, 1.25, 1.6), Species::Cinderback => (Id::Cinderback, 1.2, 1.0), Species::Hopper => (Id::Hopper, 1.0, 1.0), Species::Stiltback => (Id::Stiltback, 1.0, 0.52),
+                Species::Mirehorn => (Id::Mirehorn, 1.0, 0.55), Species::Sailback => (Id::Sailback, 1.15, 0.85), Species::Glowslug => (Id::Glowslug, 1.3, 1.6), Species::Sandmaw => (Id::Sandmaw, 1.15, 1.2), Species::Needlejaw => (Id::Needlejaw, 1.05, 1.0),
+            };
+            let at = vec2(o.x + c.pos.x, o.z + c.pos.y);
+            // How it holds itself: crouched before a lunge, stretched in it, reeling when stunned.
+            let (mut sink, mut nose, mut roll, mut long) = (0.0f32, 0.0f32, 0.0f32, 1.0f32);
+            match c.act {
+                Act::Alert(_) => nose = 0.10,
+                Act::Ready(k) => { let f = 1.0 - (k / 0.45).min(1.0); sink = 0.10 * f; nose = if c.kind == Species::Mirehorn { -0.20 * f } else { 0.16 * f }; long = 1.0 - 0.10 * f; }
+                Act::Lunge(_) => { nose = if c.kind == Species::Mirehorn { -0.16 } else { -0.05 }; long = 1.10; }
+                Act::Graze(k) if matches!(c.kind, Species::Mirehorn | Species::Stiltback | Species::Hopper) => nose = -0.05 * (k * 1.3).sin().max(0.0),
+                Act::Buried => sink = 0.80,
+                _ => {}
+            }
+            if c.stun > 0.0 { roll = (t * 7.0 + ph).sin() * 0.10; nose -= 0.06; }
+            let tint = match isle.biome { Biome::Frostmere | Biome::Shelf => vec3(1.35, 1.42, 1.50), Biome::Howl => vec3(0.55, 0.50, 0.72), Biome::Emberfell => vec3(0.75, 0.70, 0.68), Biome::Sporefen => vec3(0.92, 0.95, 0.86), _ => Vec3::ONE };
+            if c.burn > 0.0 { let p = vec3(at.x, isle.stand(c) + 0.6, at.y); main.add(Id::Ember, Mat4::from_translation(p + vec3((t * 5.0 + ph).sin() * 0.2, 0.3, 0.0)) * ry(t * 6.0) * Mat4::from_scale(Vec3::splat(0.7)), Look { emi: 3.0, ..PLAIN }); lights.push(Light { pos: p, range: 6.0, col: vec3(1.0, 0.4, 0.15) * 5.0 * flick(ph) }); }
+            if c.kind == Species::Glowslug { lights.push(Light { pos: vec3(at.x, isle.local(c.pos) + 0.5, at.y), range: 3.5, col: vec3(0.2, 1.0, 0.8) * (0.4 + 1.6 * pal.night) }); }
+            if c.kind == Species::Needlejaw {
+                if at.distance(me_at.xz()) > 40.0 { continue; }
+                let m = t3(at.x, c.y, at.y) * ry(c.yaw) * Mat4::from_rotation_x(nose) * Mat4::from_rotation_z(roll) * Mat4::from_scale(vec3(1.0, 1.0, long) * size);
+                main.add(id, m, Look { anim: 4.0, phase: ph + c.walk * 1.5, flash: c.flash, emi: 1.0, ..PLAIN });
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.4, -0.95)), range: 4.0, col: vec3(0.4, 1.0, 0.7) * 1.6 });
+                continue;
+            }
+            // A hopper's leap has a crouch, a flight and a landing.
+            let hop = if c.kind == Species::Hopper { let f = (c.walk * 1.05).fract(); let air = (4.0 * f * (1.0 - f)) * (c.pace / 1.5).min(1.0); nose += (0.5 - f) * 0.9 * (c.pace / 1.5).min(1.0); air * (0.18 + 0.09 * c.pace.min(4.0)) } else { 0.0 };
+            // Tall animals stay upright on slopes.
+            let up = if matches!(c.kind, Species::Stiltback | Species::Mirehorn) { up.lerp(Vec3::Y, 0.75).normalize() } else { up };
+            let amp = (c.pace / if c.kind == Species::Glowslug { 0.3 } else { 1.0 }).clamp(0.0, 1.0) * if matches!(c.act, Act::Lunge(_)) { 1.5 } else { 1.0 };
+            let m = t3(at.x, isle.local(c.pos) + hop - sink * size, at.y) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, up)) * ry(c.yaw) * Mat4::from_rotation_x(nose) * Mat4::from_rotation_z(roll) * Mat4::from_scale(vec3(1.0, 1.0, long) * size);
+            main.add(id, m, Look { anim: 3.0, phase: c.walk * stride + ph, dmg: amp, flash: c.flash, emi: 1.0, tint: if c.kind == Species::Glowslug { Vec3::ONE } else { tint }, ..PLAIN });
+        }
+        // Glowmoths over the greener islands.
+        let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Observatory | Biome::Stair => 10, _ => 0 };
+        for k in 0..moths {
+            let f = k as f32;
+            let a = f * 2.4 + t * 0.05;
+            let p = vec2(a.cos(), a.sin()) * (4.0 + 20.0 * (f * 0.618).fract()) + vec2((t * 0.8 + f).sin(), (t * 0.63 + f * 1.9).cos()) * 1.6;
+            let y = isle.local(p).max(0.0) + 1.5 + (t * 1.1 + f * 2.0).sin() * 0.7;
+            main.add(Id::Moth, t3(o.x + p.x, y, o.z + p.y) * ry(a * 3.0 + t * 0.5), Look { anim: 6.0, phase: f * 1.7, emi: 1.0, ..PLAIN });
+        }
+        // Jellies drift off the reef, ribbon eels patrol lower, one plateback circles the island.
+        for k in 0..16 {
+            let f = k as f32;
+            let a = f * 2.4 + t * 0.012;
+            let p = vec2(a.cos(), a.sin()) * (42.0 + 13.0 * (f * 0.618).fract());
+            let bed = isle.local(p);
+            if bed > -4.5 { continue; }
+            let y = bed * (0.35 + 0.3 * (f * 0.37).fract()) + (t * 0.35 + f).sin() * 0.6;
+            let m = t3(o.x + p.x, y, o.z + p.y) * ry(f) * Mat4::from_scale(Vec3::splat(0.7 + 0.8 * (f * 0.77).fract()));
+            main.add(Id::Jelly, m, Look { anim: 5.0, phase: f * 1.3, emi: 0.5 + pal.night * 1.5, tint: [Vec3::ONE, vec3(1.3, 0.6, 1.1), vec3(1.4, 1.0, 0.5)][k % 3], ..PLAIN });
+            if k % 4 == 0 { lights.push(Light { pos: m.w_axis.truncate(), range: 5.0, col: vec3(0.5, 0.7, 1.0) * (0.5 + pal.night * 2.0) }); }
+        }
+        let glide = |a: f32, r: f32, y: f32, s: f32| { let p = vec2(a.cos(), a.sin()) * r; t3(o.x + p.x, y.max(isle.local(p) + 0.9), o.z + p.y) * ry(-a + std::f32::consts::PI) * Mat4::from_scale(Vec3::splat(s)) };
+        for k in 0..5 {
+            let f = k as f32;
+            main.add(Id::Eel, glide(f * 1.26 + t * 0.055, 45.0 + 2.0 * f + 2.0 * (t * 0.3 + f).sin(), -6.5 - f * 0.7, 1.1), Look { anim: 4.0, phase: f * 2.0, ..PLAIN });
+        }
+        main.add(Id::Plateback, glide(t * 0.028 + 2.0, 50.0, -5.5 + (t * 0.2).sin() * 0.8, 1.5), Look { anim: 2.0, phase: 1.0, ..PLAIN });
+        if isle.deep == Deep::Kelpwood { for k in 0..18 {
+            let f = k as f32;
+            main.add(Id::Fish, glide(f * 0.35 + t * 0.07, 41.0 + (f * 1.7).sin() * 3.0, -4.0 - (f * 0.9).sin(), 0.8), Look { anim: 4.0, phase: f, tint: vec3(1.4, 1.15, 0.6), ..PLAIN });
+        }}
+        // Reef fish school in slow rings round the shallows.
+        for k in 0..42 {
+            let (g, i) = ((k / 7) as f32, (k % 7) as f32);
+            let a = t * 0.10 * if g as i32 % 2 == 0 { 1.0 } else { -1.0 } + g * 1.05 + i * 0.025;
+            // Follow the reef edge: the outermost ring where the bed rises past 3 m.
+            let dir = vec2(a.cos(), a.sin());
+            let edge = (0..26).map(|n| 50.0 - n as f32).find(|r| isle.local(dir * *r) > -3.0).unwrap_or(30.0);
+            let over = (isle.local(dir * edge) + 3.0) / (isle.local(dir * edge) - isle.local(dir * (edge + 1.0))).max(0.05);
+            let r = edge + over.min(1.0) + 1.2 + (t * 0.13 + g * 2.0).sin() + (i * 1.7).sin() * 0.7;
+            let p = dir * r;
+            let bed = isle.local(p);
+            if bed > -1.4 || r > SIZE * 0.5 { continue; }
+            let y = (bed * 0.55 + (t * 0.7 + i * 2.1).sin() * 0.25).min(-0.7);
+            let fwd = vec2(-a.sin(), a.cos()) * if g as i32 % 2 == 0 { 1.0 } else { -1.0 };
+            if vec2(o.x + p.x, o.z + p.y).distance(me_at.xz()) > 42.0 { continue; }
+            main.add(Id::Fish, t3(o.x + p.x, y, o.z + p.y) * ry((-fwd.x).atan2(-fwd.y)) * Mat4::from_scale(Vec3::splat(1.1)), Look { anim: 4.0, phase: k as f32, tint: [Vec3::ONE, vec3(1.35, 0.85, 0.60), vec3(1.25, 1.10, 0.70)][g as usize % 3], ..PLAIN });
+        }
+    }
+    // A squid shoal jets past in pulses, and kitewings ride high over land.
+    if let Some(isle) = &w.isle {
+        let o = isle.at - w.place;
+        for k in 0..9 {
+            let f = k as f32;
+            let a = t * 0.045 + (f * 0.9).sin() * 0.16 + 3.6 + 0.02 * (t * 2.4 + f).sin();
+            let p = vec2(a.cos(), a.sin()) * (46.0 + (f * 2.1).sin() * 2.2);
+            if (o + p).distance(me_at.xz()) > 42.0 || isle.local(p) > -5.0 { continue; }
+            main.add(Id::Squid, t3(o.x + p.x, -3.0 + (f * 1.3).sin() * 0.9 + (t * 0.8 + f).sin() * 0.3, o.y + p.y) * ry((a.sin()).atan2(-a.cos()) ) * Mat4::from_scale(vec3(1.0, 1.0, 1.0 + 0.12 * (t * 2.4 + f).sin()) * 0.9), Look { anim: 4.0, phase: f, emi: 0.7 + pal.night, ..PLAIN });
+        }
+        for k in 0..3 {
+            let f = k as f32;
+            let a = -t * (0.10 + 0.02 * f) + f * 2.1;
+            let r = 20.0 + 6.0 * f;
+            main.add(Id::Kitewing, t3(o.x + a.cos() * r, 24.0 + 4.0 * f + (t * 0.2 + f).sin() * 2.5, o.y + a.sin() * r) * ry(-a) * Mat4::from_rotation_z(-0.42), Look { anim: 2.0, phase: f * 2.0 + (t * 0.23 + f).sin() * 2.0, ..PLAIN });
+        }
+    }
+    for s in &w.shots_out {
+        let q = Quat::from_rotation_arc(Vec3::NEG_Z, s.vel.normalize_or(Vec3::NEG_Z));
+        let p = out(s.pos);
+        main.add(Id::Dart, Mat4::from_scale_rotation_translation(Vec3::splat(1.5), Quat::from_rotation_y(w.course) * q, p), PLAIN);
+        if s.kind > 0 { let c = if s.kind == 1 { vec3(1.0, 0.4, 0.15) } else { vec3(0.3, 0.9, 1.0) }; main.add(Id::Bubble, Mat4::from_translation(p) * Mat4::from_scale(Vec3::splat(0.07)), Look { tint: c * 3.0, emi: 3.0, ..PLAIN }); lights.push(Light { pos: p, range: 6.0, col: c * 4.0 }); }
+    }
+    // Skimmers wheel overhead except in storms.
+    if w.storm < 0.7 && pal.night < 0.8 {
+        let hub = w.isle.as_ref().map_or(vec2(14.0, -30.0), |i| i.at - w.place);
+        for k in 0..11 {
+            let f = k as f32;
+            let a = t * (0.13 + 0.01 * f) + f * 2.4;
+            let r = 13.0 + 2.6 * f;
+            let y = 13.0 + 1.3 * f + (t * 0.4 + f).sin() * 1.6;
+            main.add(Id::Skimmer, t3(hub.x + a.cos() * r, y, hub.y + a.sin() * r) * ry(-a) * Mat4::from_rotation_y(std::f32::consts::PI) * Mat4::from_rotation_z(0.35) * Mat4::from_scale(Vec3::splat(0.36)), Look { anim: 2.0, phase: f * 1.7, ..PLAIN });
+        }
+    }
+    for b in &w.bolts {
+        let p = out(b.from.lerp(b.to, b.t)) + Vec3::Y * (b.t * std::f32::consts::PI).sin() * 1.6;
+        main.add(Id::Ember, Mat4::from_translation(p) * ry(t * 9.0) * Mat4::from_scale(Vec3::splat(0.6)), Look { emi: 3.0, ..PLAIN });
+        lights.push(Light { pos: p, range: 9.0, col: vec3(1.0, 0.4, 0.18) * 9.0 });
+    }
+    for s in &w.stacks {
+        main.add(if s.variant == 0 { Id::StackA } else { Id::StackB }, turned * t3(s.pos.x, 0.0, s.pos.y) * ry(s.rot) * Mat4::from_scale(Vec3::splat(s.scale)), Look { anim: 1.0, ..PLAIN });
+    }
+    for s in &w.salvage {
+        let id = match s.kind { Kind::Copper => Id::Copper, Kind::Shell => Id::Shell, Kind::Kelp => Id::Kelp, Kind::Glass => Id::Glass, Kind::Capsule => Id::Capsule, Kind::Ember => Id::Ember };
+        let p = out(s.pos);
+        let m = if let Some(k) = s.stack {
+            // Hangs off the side of its stack.
+            let v = w.stacks.iter().find(|q| q.id == k).map_or(Vec2::X, |q| crate::util::spin(s.pos.xz() - q.pos, w.course).normalize_or(Vec2::X));
+            t3(p.x, p.y, p.z) * ry((-v.y).atan2(v.x)) * Mat4::from_rotation_z(-1.0) * Mat4::from_scale(Vec3::splat(1.5))
+        } else {
+            let e = 0.4;
+            let n = vec3(h(p.x - e, p.z) - h(p.x + e, p.z), 2.0 * e, h(p.x, p.z - e) - h(p.x, p.z + e)).normalize();
+            t3(p.x, p.y + h(p.x, p.z), p.z) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, n)) * ry(s.rot)
+        };
+        let pulse = 0.8 + 0.3 * (t * 2.0 + s.rot * 5.0).sin();
+        main.add(id, m, Look { emi: pulse, anim: if s.kind == Kind::Kelp { 1.0 } else { 0.0 }, phase: s.rot, ..PLAIN });
+        if s.kind == Kind::Capsule || s.kind == Kind::Ember {
+            let c = if s.kind == Kind::Ember { vec3(1.0, 0.35, 0.12) } else { vec3(0.2, 1.0, 0.8) };
+            lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.5, 0.0)), range: 4.0, col: c * 0.8 * pulse });
+        }
+    }
+    for (n, r) in w.rays.iter().enumerate() {
+        let q = out(r.pos);
+        let m = t3(q.x, q.y + h(q.x, q.z) * 0.6, q.z) * ry(r.yaw + w.course) * Mat4::from_rotation_x(r.pitch) * Mat4::from_rotation_z(r.roll);
+        main.add(Id::Ray, m, Look { anim: 2.0, phase: n as f32 * 2.0, emi: pal.night * 2.5, flash: r.flash, ..PLAIN });
+    }
+
+    if let Some((p, yaw, _)) = w.giant {
+        let q = out(p);
+        let m = t3(q.x, q.y + (t * 0.45).sin() * 0.35, q.z) * ry(yaw + w.course) * Mat4::from_rotation_x((t * 0.45 + 0.8).sin() * 0.018);
+        main.add(Id::Giant, m, Look { anim: 7.0, ..PLAIN });
+        for (x, y, z, s) in [(0.3, 3.2, -1.6, 0.62), (-1.5, 2.6, 1.6, 0.48), (1.6, 2.5, 3.4, 0.40)] { main.add(Id::BellTree, m * t3(x, y, z) * ry(z) * Mat4::from_scale(Vec3::splat(s)), Look { anim: 1.0, phase: z, ..PLAIN }); }
+        for (x, y, z) in [(-1.0, 3.0, -4.0), (1.7, 2.6, -0.2), (-2.2, 2.2, 3.6)] { main.add(Id::Reeds, m * t3(x, y, z), Look { anim: 1.0, phase: x, ..PLAIN }); }
+    }
+    // Lamp buoys ring a whirlpool.
+    if let Some(c) = w.pool {
+        for k in 0..9 {
+            let a = k as f32 * std::f32::consts::TAU / 9.0 + t * 0.03;
+            let p = c - w.place + vec2(a.cos(), a.sin()) * (POOL + 5.0);
+            let m = t3(p.x, h(p.x, p.y), p.y) * Mat4::from_rotation_z((t * 1.1 + a).sin() * 0.12);
+            main.add(Id::Buoy, m, Look { emi: 1.0 + pal.night, ..PLAIN });
+            lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.3, 0.0)), range: 7.0, col: vec3(1.0, 0.30, 0.14) * 3.0 * (0.4 + pal.night) });
+        }
+    }
+    let yaw = w.yaw + w.course;
+
+    // Camera rides the raft unless swimming.
+    let spot = if w.swimming || w.ashore { let c = center(0, 1); vec3(c.x, 0.0, c.y) } else { w.pos };
+    let (fov, cam, rot) = if let Cam::Studio { at, shift } = from {
+        let q = Quat::from_rotation_y(at.x) * Quat::from_rotation_x(at.y);
+        let size = crate::human::stature(me);
+        let tall = 2.0 * at.z * (0.42f32 * 0.5).tan();
+        let c = raft.transform_point3(spot + Vec3::Y * at.w * size) + q * vec3(-shift.x * tall * aspect * 0.5, -shift.y * tall * 0.5, at.z * size);
+        (0.42, c, q)
+    } else if let Some(o) = orbit {
+        let dir = yaw_pitch_dir(o.x, o.y);
+        let q = Quat::from_rotation_y(o.x) * Quat::from_rotation_x(o.y);
+        let mut c = vec3(0.0, 2.2, 0.0) - dir * o.z;
+        c.y = c.y.max(0.6);
+        (0.85, c, q)
+    } else {
+        let q = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(w.pitch);
+        let mut e = w.eye();
+        e.y += (w.bob).sin() * 0.028;
+        let afloat = !w.swimming && !w.ashore;
+        let e = if afloat { e } else { out(e) };
+        if w.swimming {
+            (1.20, vec3(e.x, e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y), e.z), q)
+        } else if w.ashore {
+            (1.20, e + Vec3::Y * DECK_Y, q)
+        } else {
+            let rq = Quat::from_mat4(&raft);
+            (1.20, raft.transform_point3(e), rq * Quat::from_rotation_y(w.yaw) * Quat::from_rotation_x(w.pitch))
+        }
+    };
+    let cam = if from == Cam::Shoulder {
+        let mut c = cam + rot * vec3(0.42, 0.18, 2.7);
+        if let Some(i) = &w.isle { c.y = c.y.max(i.local(c.xz() + w.place - i.at) + 0.25); }
+        if !w.swimming { c.y = c.y.max(h(c.x, c.z) + 0.25); }
+        c
+    } else { cam };
+    let fov = if studio { fov } else if aspect < 1.0 { fov * 1.12 } else { fov } + if studio { 0.0 } else { 0.10 * w.sprint };
+    let size = Mat4::from_scale(Vec3::splat(crate::human::stature(me)));
+    let model = if studio {
+        raft * Mat4::from_translation(spot) * size
+    } else if w.swimming {
+        let e = out(w.eye());
+        let y = e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y);
+        t3(e.x, y, e.z) * ry(yaw + std::f32::consts::PI) * size * t3(0.0, -1.62, 0.0)
+    } else {
+        let p = vec3(w.pos.x, w.eye_y - EYE, w.pos.z);
+        let base = if w.ashore { turned * Mat4::from_translation(p + Vec3::Y * DECK_Y) } else { raft * Mat4::from_translation(p) };
+        base * ry(w.yaw + std::f32::consts::PI) * size
+    };
+    let j = crate::human::joints(me);
+    let task = if studio { Task { t, ..Default::default() } } else { task(w) };
+    let posed = pose(&j, &if studio { Moves::default() } else { w.moves }, &task);
+    let human = Some(Body { bones: posed.bones, model, gait: vec4((t * 1.5).sin(), j.shoulder.x, j.wrist.x, j.wrist.z), skin: vec4(me[crate::human::FRECKLES], me[crate::human::AGE], me[crate::human::HELMET], 0.0), seen: studio || from == Cam::Shoulder || matches!(from, Cam::Orbit(_)) });
+    if (from == Cam::Shoulder || (matches!(from, Cam::Orbit(_)) && !studio)) && (!w.swimming || task.punch.max(task.back) > 0.1 || task.hold == Hold::Sled) {
+        let (id, tint) = match task.hold { Hold::Tether => (Some(Id::Launcher), tier(w.kit[crate::items::TETHER] - 1)), Hold::Glaive => (Some(Id::Glaive), tier(w.kit[crate::items::GLAIVE])), Hold::Caster => (Some(Id::Caster), tier(w.kit[crate::items::CASTER])), Hold::Lance => (Some(Id::Lance), tier(w.kit[crate::items::LANCE] - 1)), Hold::Cutter => (Some(Id::Cutter), tier(w.kit[crate::items::CUTTER].max(1) - 1)), Hold::Mallet => (Some(Id::Mallet), tier(w.kit[crate::items::MALLET] - 1)), Hold::Sled => (Some(Id::Sled), Vec3::ONE), _ => (None, Vec3::ONE) };
+        let at = if task.hold == Hold::Sled { posed.bones[crate::pose::CHEST] * t3(0.0, 1.86, 0.16) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) } else { posed.tool };
+        if let Some(id) = id { main.add(id, model * at, Look { tint, ..PLAIN }); }
+    }
+    if studio {
+        let c = model.transform_point3(vec3(0.0, 1.6, 0.0));
+        // Cool rim from behind and a weak fill by the camera.
+        lights.clear();
+        lights.push(Light { pos: c + vec3(-1.1, 0.5, -1.0), range: 5.0, col: vec3(0.55, 0.80, 1.0) * 3.2 });
+        lights.push(Light { pos: cam + rot * vec3(-0.5, 0.25, 0.0), range: 7.0, col: vec3(1.0, 0.90, 0.80) * 0.9 });
+    }
+    let focus = studio.then(|| (model.transform_point3(vec3(0.0, if orbit.is_some_and(|o| o.z < 1.6) { 1.58 } else { 0.95 }, 0.0)), if orbit.is_some_and(|o| o.z < 1.6) { 0.32 } else { 1.15 }));
+    // Shake when hurt or when thunder lands.
+    let k = (w.hurt * 0.5 + w.flash * 0.25) * orbit.is_none() as i32 as f32;
+    let rot = rot * Quat::from_rotation_z((t * 41.0).sin() * 0.012 * k) * Quat::from_rotation_x((t * 53.0).sin() * 0.010 * k);
+    let under = cam.y < h(cam.x, cam.z) - 0.02 && w.isle.as_ref().is_none_or(|i| i.local(cam.xz() + w.place - i.at) < 0.0);
+    let world = Mat4::from_rotation_translation(rot, cam);
+    let view = world.inverse();
+
+    if from == Cam::Eyes && !w.swimming && !(w.helm && w.tether == Tether::Idle) {
+        let sway = vec3((w.bob * 0.5).sin() * 0.008, (w.bob).cos().abs() * -0.010, 0.0);
+        let narrow = (aspect / 1.5).clamp(0.45, 1.0);
+        let base = world * Mat4::from_translation(sway + vec3(0.31 * narrow, -0.275, -0.62 - (1.0 - narrow) * 0.45)) * Mat4::from_scale(Vec3::splat(0.72));
+        let s = w.swing;
+        let punch = (s * std::f32::consts::PI).sin();
+        match w.tool {
+            0 => {
+                let back = if let Tether::Charging(c) = w.tether { c } else { 0.0 };
+                let m = base * t3(0.0, 0.03, back * 0.10) * ry(0.10) * Mat4::from_rotation_x(0.06 + back * 0.12);
+                held.add(Id::Launcher, m, Look { emi: 1.0 + back * 3.0, tint: tier(w.kit[crate::items::TETHER] - 1), ..PLAIN });
+                held.add(Id::Glove, m * t3(0.0, -0.10, 0.115) * Mat4::from_rotation_x(1.0), PLAIN);
+                let muzzle = m.transform_point3(vec3(0.0, 0.0, -0.22));
+                if matches!(w.tether, Tether::Idle | Tether::Charging(_)) {
+                    held.add(Id::Magnet, m * t3(0.0, 0.0, -0.20) * Mat4::from_scale(Vec3::splat(0.6)), Look { emi: 1.0 + back * 2.0, ..PLAIN });
+                } else {
+                    let mut hp = out(w.head);
+                    hp.y += h(hp.x, hp.z) * if hp.y < 0.5 { 1.0 } else { 0.0 };
+                    let sag = if w.tether == Tether::Flying { 0.9 } else { 0.15 } * (hp.distance(muzzle) / 14.0).min(1.0);
+                    const N: usize = 18;
+                    let at = |k: usize| { let f = k as f32 / N as f32; muzzle.lerp(hp, f) - Vec3::Y * sag * 4.0 * f * (1.0 - f) };
+                    for k in 0..N {
+                        let (p, q) = (at(k), at(k + 1));
+                        let l = p.distance(q);
+                        let r = Quat::from_rotation_arc(Vec3::NEG_Z, (q - p).normalize_or(Vec3::NEG_Z));
+                        main.add(Id::RopeSeg, Mat4::from_scale_rotation_translation(vec3(0.014, 0.014, l * 1.04), r, p), PLAIN);
+                    }
+                    let r = Quat::from_rotation_arc(Vec3::NEG_Z, (hp - muzzle).normalize_or(Vec3::NEG_Z));
+                    main.add(Id::Magnet, Mat4::from_scale_rotation_translation(Vec3::splat(1.5), r, hp), Look { emi: 2.0, ..PLAIN });
+                    lights.push(Light { pos: hp + Vec3::Y * 0.4, range: 4.0, col: vec3(0.3, 1.0, 0.8) * 0.8 });
+                }
+            }
+            1 if w.arm == GLAIVES => {
+                // A flat sweep from right to left.
+                let m = base * t3(0.10 - 0.42 * punch, 0.05 * punch, -0.18 * punch) * ry(-0.35 + 1.75 * punch) * Mat4::from_rotation_x(0.10) * Mat4::from_rotation_z(-0.5 - 0.7 * punch);
+                held.add(Id::Glaive, m, Look { emi: 1.0 + punch * 2.0, tint: tier(w.kit[crate::items::GLAIVE]), ..PLAIN });
+                held.add(Id::Glove, m, PLAIN);
+            }
+            1 if w.arm == CASTERS => {
+                let m = base * t3(-0.05, 0.03 + 0.02 * punch, 0.10 * punch) * ry(0.06) * Mat4::from_rotation_x(0.03 + 0.10 * punch);
+                held.add(Id::Caster, m, Look { tint: tier(w.kit[crate::items::CASTER]), ..PLAIN });
+                if w.loaded().is_some() && s < 0.2 { held.add(Id::Dart, m * t3(0.0, 0.050, -0.10), PLAIN); }
+                held.add(Id::Glove, m * t3(0.0, -0.12, 0.16) * Mat4::from_rotation_x(1.0), PLAIN);
+            }
+            1 => {
+                let punch = punch - 0.55 * w.wind_up;
+                let m = base * t3(-0.05 * punch, 0.02 + punch * 0.06, -0.42 * punch) * ry(0.16) * Mat4::from_rotation_x(0.12 - punch * 0.10);
+                held.add(Id::Lance, m, Look { emi: 1.0 + punch.max(0.0) * 2.0 + w.wind_up * 4.0, tint: tier(w.kit[crate::items::LANCE] - 1), ..PLAIN });
+                held.add(Id::Glove, m, PLAIN);
+            }
+            3 => {
+                let m = base * t3(0.02 - 0.10 * punch, 0.04 + 0.05 * punch, 0.04 - 0.22 * punch) * Mat4::from_rotation_x(-0.05 - 0.95 * punch) * Mat4::from_rotation_z(0.20 + 0.25 * punch);
+                held.add(Id::Cutter, m, Look { tint: tier(w.kit[crate::items::CUTTER].max(1) - 1), ..PLAIN });
+                held.add(Id::Glove, m * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2), PLAIN);
+            }
+            _ => {
+                let m = base * t3(0.02, 0.02, 0.04) * Mat4::from_rotation_x(-0.25 - punch * 1.0) * Mat4::from_rotation_z(0.12);
+                held.add(Id::Mallet, m, Look { emi: 1.0 + punch * 4.0, tint: tier(w.kit[crate::items::MALLET] - 1), ..PLAIN });
+                held.add(Id::Glove, m * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2), PLAIN);
+            }
+        }
+    }
+
+    let mut ghost_ok = true;
+    if orbit.is_none() {
+        let piece = PIECES[w.piece].0;
+        for (n, g) in w.ghosts().iter().enumerate() {
+            if n == 0 { ghost_ok = g.ok && piece != Piece::Dismantle; } else if !g.ok { continue; }
+            let on_old = matches!(piece, Piece::Dismantle | Piece::Glaze);
+            let grow = Mat4::from_scale(Vec3::splat(if on_old { 1.02 } else { 1.004 }));
+            match g.target {
+                Target::Edge(e) => {
+                    let Some(kind) = piece.edge().or_else(|| w.edges.get(&e).copied()) else { continue };
+                    let m = raft * edge_fix(w, &e, kind) * grow;
+                    ghost.add(edge_id(kind), m, PLAIN);
+                    if kind == EdgeKind::Door { ghost.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0), PLAIN); }
+                }
+                Target::Tile(k) => {
+                    let m = raft * piece_mat(k.0, k.1, k.2) * grow;
+                    let (item, roof, rot) = if on_old {
+                        let Some(t) = w.tiles.get(&k) else { continue };
+                        let bare = t.item == Item::None || piece == Piece::Glaze;
+                        (if piece == Piece::Glaze { None } else { Some(t.item) }.filter(|i| *i != Item::None), (bare && t.canopy && piece != Piece::Glaze).then_some(t.roof), t.rot)
+                    } else { (piece.item(), piece.roof(), g.rot) };
+                    if let Some(r) = roof { ghost.add(roof_id(r), m, PLAIN); }
+                    else if piece == Piece::Plating { ghost.add(Id::Plating, m, PLAIN); }
+                    else if piece == Piece::Armour { ghost.add(Id::Armour, m, PLAIN); }
+                    else if let Some(i) = item { ghost.add(item_id(i), if matches!(i, Item::Helm | Item::Sail | Item::Engine) { m } else { m * rot_mat(rot) }, PLAIN); extras(&mut ghost, i, m); }
+                    else { ghost.add(Id::Deck, m, PLAIN); if k.2 > 0 && !on_old { ghost.add(Id::Struts, m, PLAIN); } }
+                }
+            }
+        }
+    }
+    if w.kit[crate::items::LAMP] > 0 && !under && (from == Cam::Eyes || from == Cam::Shoulder) {
+        let dark = pal.night.max(w.storm * 0.5);
+        if dark > 0.15 { let f = -view.inverse().z_axis.truncate(); lights.push(Light { pos: cam + f * 1.6 + Vec3::Y * 0.2, range: 12.0, col: vec3(1.0, 0.80, 0.52) * 4.6 * dark }); }
+    }
+    if from == Cam::Eyes && w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 {
+        held.add(Id::Sled, world * t3(0.0, -0.30, -0.62) * Mat4::from_scale(Vec3::splat(0.75)), PLAIN);
+    }
+    if under && w.gear >= 3 {
+        let f = -view.inverse().z_axis.truncate();
+        lights.push(Light { pos: cam + f * 2.2, range: 13.0, col: vec3(1.0, 0.9, 0.7) * 5.0 });
+    }
+    let beam = (w.heart >= 3).then(|| {
+        let a = t * 0.25;
+        (raft.transform_point3(vec3(0.0, 4.4, 0.0)), vec3(a.cos(), 0.03, a.sin()).normalize())
+    });
+    lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
+    lights.truncate(8);
+        let cover = !w.ashore && !w.swimming && { let (q, r) = hex_at(w.pos.xz()); let l = w.level(); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
+    Scene { human, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
+}
+/// What the player's hands are busy with.
+fn task(w: &World) -> Task {
+    let s = (w.swing * std::f32::consts::PI).sin();
+    let hold = if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, _ => Hold::Mallet } };
+    let back = match hold { Hold::Tether => if let Tether::Charging(c) = w.tether { c } else { 0.0 }, Hold::Lance => w.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
+    Task { hold, punch: s, back, pitch: if hold == Hold::Wheel { w.pitch * 0.4 } else { w.pitch }, t: w.clock }
+}
+/// Better tools are tinted: bell metal, then storm glass.
+fn tier(t: u8) -> Vec3 { [Vec3::ONE, vec3(0.80, 1.12, 1.25), vec3(1.15, 0.85, 1.45)][t as usize % 3] }
+/// The models that make up a build piece, for its picture in the menu.
+pub fn piece_batch(p: Piece, m: Mat4) -> Batch {
+    let mut b = Batch::new(m.w_axis.truncate().xz());
+    if let Some(k) = p.edge() {
+        b.add(edge_id(k), m, PLAIN);
+        if k == EdgeKind::Door { b.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0), PLAIN); }
+    } else if let Some(r) = p.roof() { b.add(roof_id(r), m, PLAIN); }
+    else if p == Piece::Plating || p == Piece::Armour { b.add(Id::Deck, m, PLAIN); b.add(if p == Piece::Armour { Id::Armour } else { Id::Plating }, m, PLAIN); }
+    else if let Some(i) = p.item() { b.add(item_id(i), m, PLAIN); extras(&mut b, i, m); }
+    else { b.add(Id::Deck, m, PLAIN); if p == Piece::Loft { b.add(Id::Struts, m, PLAIN); } }
+    b
+}
+fn edge_id(k: EdgeKind) -> Id {
+    match k {
+        EdgeKind::Rail => Id::Rail, EdgeKind::Wall => Id::Wall, EdgeKind::Porthole => Id::Porthole, EdgeKind::HalfWall => Id::HalfWall, EdgeKind::Arch => Id::Arch,
+        EdgeKind::Door => Id::DoorFrame, EdgeKind::Lattice => Id::Lattice, EdgeKind::Ladder => Id::Ladder, EdgeKind::Net => Id::Net, EdgeKind::Bulwark => Id::Bulwark, EdgeKind::Window => Id::Window,
+    }
+}
+fn item_id(i: Item) -> Id {
+    match i {
+        Item::Ramp => Id::Ramp, Item::Still => Id::Still, Item::Planter => Id::Planter, Item::Lantern => Id::Lantern, Item::Hammock => Id::Hammock,
+        Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
+        Item::None | Item::Heart => Id::Deck,
+    }
+}
+fn roof_id(r: u8) -> Id { [Id::Canopy, Id::Dome, Id::Roof][r as usize % 3] }
+/// Nets must hang on the open-water side of their edge.
+fn edge_fix(w: &World, e: &EdgeKey, k: EdgeKind) -> Mat4 {
+    let flip = k == EdgeKind::Net && !w.tiles.contains_key(&(e.0, e.1, e.2));
+    edge_mat(e) * if flip { ry(std::f32::consts::PI) } else { Mat4::IDENTITY }
+}
+/// Moving parts that stand on an item's fixed one.
+fn extras(b: &mut Batch, i: Item, m: Mat4) {
+    match i {
+        Item::Spinner => b.add(Id::SpinRotor, m * t3(0.0, 1.65, 0.0), PLAIN),
+        Item::Mill => b.add(Id::MillRotor, m * t3(0.0, 1.05, 0.0), PLAIN),
+        Item::Helm => b.add(Id::Wheel, m * t3(0.0, 1.00, 0.14) * Mat4::from_rotation_x(-0.42) * Mat4::from_scale(Vec3::splat(0.80)), PLAIN),
+        Item::Sail => { b.add(Id::Yard, m * t3(0.0, 5.7, 0.0), PLAIN); b.add(Id::Cloth, m * t3(0.0, 5.7, 0.0), PLAIN); }
+        Item::Engine => b.add(Id::Flywheel, m * t3(0.47, 0.62, 0.0), PLAIN),
+        _ => {}
+    }
+}
+/// How far the sea falls away at a distance from a whirlpool's middle. Mirrored in water.vert.
+pub fn pool_dip(d: f32) -> f32 { 5.2 * (-(d * d) / 190.0).exp() + 1.1 * (1.0 - smooth(0.0, POOL, d)) }

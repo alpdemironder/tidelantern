@@ -1,0 +1,27 @@
+in vec3 vP; in vec3 vN; uniform float uClip; out vec4 o;
+void layer(float l,vec2 uv,out vec3 c,out vec4 n){ vec4 a=texture(uAlb,vec3(uv,l)); c=a.rgb*a.rgb; n=texture(uNrm,vec3(uv,l)); }
+void main(){
+  if(uClip>.5&&vP.y<0.) discard;
+  vec3 N=normalize(vN),V=normalize(uCam-vP); vec2 q=vP.xz-uIsle.xy;
+  vec3 cs,cm,cr; vec4 ns,nm,nr; layer(13.,q*.23,cs,ns); layer(9.,q*.31,cm,nm);
+  vec2 ru=abs(N.x)>abs(N.z)?vec2(q.y,vP.y):vec2(q.x,vP.y); if(N.y>.8) ru=q; layer(16.,ru*.17,cr,nr);
+  float moss=mossAt(q,vP.y,N.y), rock=smoothstep(.80,.68,N.y+(nr.w-.6)*.25);
+  int K=biome(); bool ice=K==5||K==8,fire=K==4||K==13; cs*=SOIL[K]; if(ice) cs=mix(cs,vec3(.78,.86,.95),smoothstep(.2,1.2,vP.y)*.8); if(fire) cr*=.34; if(ice) cr*=vec3(.95,1.02,1.12); if(K==6) cr*=vec3(1.45,.92,.70);
+  if(K==7&&vP.y>-3.){ vec3 ct; vec4 nt; vec2 tu=N.y>.75?q:ru; layer(1.,tu*.19,ct,nt); float pave=smoothstep(-3.,-1.,vP.y); vec2 g=abs(fract(tu/1.9)-.5); float seam=smoothstep(.47,.49,max(g.x,g.y)); ct*=vec3(1.25,1.22,1.08)*(1.-.55*seam)*(.75+.5*hash1(floor(tu/1.9))); cs=mix(cs,ct,pave); ns=mix(ns,nt,pave); cr=mix(cr,ct*.8,pave); nr=mix(nr,nt,pave); moss*=smoothstep(.45,.7,vnoise(q*.7)); }
+  vec3 alb=mix(cs,cm*TURF[K],moss); vec4 n=mix(ns,nm,moss); alb=mix(alb,cr*1.05,rock); n=mix(n,nr,rock);
+  // Ground under the grass takes the grass's own colour, so the sward reads as one.
+  float gr=grassAt(q,vP.y,N.y)*(1.-rock); vec3 gc=mix(BLADE[K],TIP[K],.35)*(.35+1.3*dot(cm,vec3(1.))*.9); float gst=smoothstep(4.,30.,length(vP-uCam)); alb=mix(alb,gc*mix(.45,1.,gst),gr*.88); alb*=1.+.35*gr*gst*windAt(vP.xz).z;
+  alb*=.75+.5*fbm(q*.12);
+  // Damp sand near the water, silt below it.
+  float wet=smoothstep(.75,.05,vP.y); alb*=mix(1.,.55,wet); float rough=mix(n.z,.24,wet*.8*step(0.,vP.y+.2));
+  if(uStorm>.05) rough=mix(rough,.35,uStorm*.6);
+  vec2 b=(n.xy*2.-1.)*(ice?.30:fire?.6:.75); vec3 T=normalize(vec3(1,0,0)-N*N.x),B=cross(T,N); N=normalize(N*.9+T*b.x+B*b.y);
+  if(ice) rough=mix(rough,.38,.5);
+  vec3 c=shade(vP,N,V,alb,rough,0.,mix(.5,1.,n.w));
+  if(fire){ // Fire showing through the crust, brighter towards the crater.
+    float w=abs(fbm(q*.20+fbm(q*.5)*.6)-.5); float k=smoothstep(.013,.001,w)*smoothstep(5.,8.5,vP.y)*smoothstep(.35,.65,fbm(q*.09+4.))*(.6+.4*sin(uTime*.8+q.x*.4+q.y*.3)); c+=(K==13?vec3(1.3,.35,3.2):vec3(3.0,.52,.07))*k*(.5+.7*uNight); }
+  if(ice) c+=uSunCol*step(.9965,hash1(floor(q*28.)))*pow(max(dot(reflect(-V,normalize(vN+hash1(floor(q*28.)+3.)*.4)),uSunDir),0.),8.)*.8*step(0.,vP.y);
+  c=aerial(c,vP);
+  // Dissolve the sea bed into the deep before the mesh ends.
+  float e=smoothstep(46.,58.5,length(q)); if(uUnder>.5) c=mix(c,deepCol()*exp(1.3*normalize(vP-uCam).y),e); o=vec4(c,length(vP-uCam));
+}
