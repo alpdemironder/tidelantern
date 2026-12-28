@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "keep.rs"]
 mod keep;
+#[path = "coop.rs"]
+pub mod coop;
+use coop::Role;
 
 /// Wind blows this way across the world. The same direction is written in common.glsl.
 pub const WIND: Vec2 = vec2(0.80, 0.60);
@@ -226,6 +229,8 @@ pub struct Salvage {
     pub pos: Vec3,
     pub rot: f32,
     pub held: bool,
+    /// Whose tether has it.
+    pub by: u8,
     pub stack: Option<u32>,
 }
 #[derive(Clone)]
@@ -268,7 +273,7 @@ pub struct Input {
     pub sprint: bool,
 }
 #[derive(Clone, Debug, Serialize)]
-pub struct Event { pub kind: &'static str, pub text: String }
+pub struct Event { pub kind: std::borrow::Cow<'static, str>, pub text: String }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Target { Tile(Key), Edge(EdgeKey) }
@@ -337,6 +342,9 @@ struct Save {
     mark: Option<Cell>,
     #[serde(default)]
     crowned: bool,
+    /// Friends who have been aboard, and what they carried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    crew: Vec<(String, coop::Stowed)>,
 }
 
 pub struct World {
@@ -449,6 +457,9 @@ pub struct World {
     prev: Input,
     moved: f32,
     shots: u32,
+    /// Whose turn it is to act: 0 is the keeper this raft belongs to, others are friends aboard.
+    pub who: u8,
+    pub net: coop::Net,
 }
 
 impl World {
@@ -466,7 +477,7 @@ impl World {
             ashore: false,
             anchored: false, speed: DRIFT, breath: BREATH, gear: 0, storm: 0.0, flash: 0.0, bolts: vec![], sprint: 0.0, undo: vec![],
             storm_timer: 190.0, storming: false, repeat: 0.0, stride: 0.0, near_told: false, fixed: false, rng: Rng(seed.max(1)), spawn: 0.0, stack_spawn: 35.0, ray_spawn: 0.0, visits: 0,
-            next_id: 1, prev: Input::default(), moved: 0.0, shots: 0,
+            next_id: 1, prev: Input::default(), moved: 0.0, shots: 0, who: 0, net: Default::default(),
         };
         for (t, n) in [(Thing::Copper, 4), (Thing::Shell, 5), (Thing::Kelp, 3), (Thing::Glass, 1), (Thing::Pod, 2), (Thing::Flask, 2)] { w.pack.add(t as u8, n); }
         w.tiles.insert((0, 0, 0), Tile::new(Item::Heart));
@@ -492,9 +503,6 @@ impl World {
         let t = self.day_t();
         smooth(0.70, 0.78, t) + 1.0 - smooth(0.08, 0.16, t).max(if t > 0.5 { 1.0 } else { 0.0 })
     }
-    pub fn event(&mut self, kind: &'static str, text: impl Into<String>) {
-        self.events.push(Event { kind, text: text.into() });
-    }
 
     // ---- spawning -----------------------------------------------------------
     fn extent(&self) -> f32 {
@@ -512,7 +520,7 @@ impl World {
         let w = 11.0 + self.extent();
         let x = self.rng.range(-w, w);
         let rot = self.rng.range(0.0, 6.28);
-        self.salvage.push(Salvage { kind, pos: vec3(x, 0.0, z), rot, held: false, stack: None });
+        self.salvage.push(Salvage { kind, pos: vec3(x, 0.0, z), rot, held: false, by: 0, stack: None });
     }
     /// Test hook: makes the nth biome's island abeam, with its nearest beach about 13 m off.
     pub fn spawn_isle(&mut self, z: f32) {
@@ -588,7 +596,7 @@ impl World {
     fn pace(&self) -> f32 {
         if self.sail < 0.0 { return -0.8; }
         // Nobody aboard: the sails go slack, so a swimmer can catch up.
-        if self.swimming || self.ashore { return DRIFT * 0.6; }
+        if self.deserted() { return DRIFT * 0.6; }
         let fired = self.tiles.values().filter(|t| t.item == Item::Engine && t.grow > 0.0).count() as f32;
         let cloth = self.count(Item::Sail) * self.draw_of_wind() * if self.extras & 1 != 0 { 1.35 } else { 1.0 } * (1.0 + self.storm * 0.25);
         let push = (cloth + fired * 1.8) * self.sail;
@@ -624,12 +632,15 @@ impl World {
     }
     /// Rudder, sails, engines, current, and whatever is in the way.
     fn step_course(&mut self, dt: f32, input: &Input) {
-        let steer = if self.helm { input.mx } else { 0.0 };
+        let wheel = self.wheel(input);
+        let helm = wheel.is_some();
+        let steer = wheel.map_or(0.0, |w| w.x);
         self.rudder += (steer - self.rudder) * (1.0 - (-dt * 3.0).exp());
-        if self.helm {
+        if let Some(input) = wheel.map(|w| Input { mz: w.y, ..Default::default() }) {
             if input.mz > 0.35 { if self.sail < 0.0 { self.sail = 0.0; } self.sail = (self.sail + dt * 0.55).min(1.0); }
             else if input.mz < -0.35 { self.sail = if self.sail > 0.0 { (self.sail - dt * 0.8).max(0.0) } else { -1.0 }; }
             else if self.sail < 0.0 { self.sail = 0.0; }
+            if self.sail > 0.3 && self.anchored && self.anyone_out() { self.sail = 0.0; if self.bump <= 0.0 { self.bump = 4.0; self.event("deny", "Somebody is still off the raft"); } }
             if self.sail > 0.3 && self.anchored { self.anchored = false; self.event("anchor", "Anchor up"); }
         } else if self.sail < 0.0 { self.sail = 0.0; }
         let want = if self.anchored { 0.0 } else { self.pace() };
@@ -671,11 +682,11 @@ impl World {
                 let at = self.grounding(to, head).1;
                 let hard = self.speed.abs() > 2.6 && self.extras & 2 == 0;
                 if hard { if let Some(t) = self.tiles.iter_mut().find(|(k, _)| k.2 == 0 && center(k.0, k.1) == at) { t.1.hp = (t.1.hp - 9.0 * self.speed.abs()).max(4.0); } }
-                self.event(if hard { "crash" } else { "scrape" }, if self.helm { if hard { "Aground! Hold S to back off" } else { "Aground. Hold S to back off" } } else { "" });
+                self.event(if hard { "crash" } else { "scrape" }, if helm { if hard { "Aground! Hold S to back off" } else { "Aground. Hold S to back off" } } else { "" });
                 self.bump = 2.5;
             }
             // With nobody at the wheel it settles where it touched.
-            if !self.helm && !self.anchored { self.anchored = true; self.event("anchor", "The raft touched bottom. Anchor down."); }
+            if !helm && !self.anchored { self.anchored = true; self.event("anchor", "The raft touched bottom. Anchor down."); }
             self.sail = self.sail.min(0.0);
             self.speed = -self.speed * 0.25;
             to = self.place + glance.unwrap_or(Vec2::ZERO);
@@ -685,8 +696,11 @@ impl World {
         let (old, was) = (self.place, self.course);
         self.place = to;
         self.course = (head + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        // Everything that is not on the raft slides and turns past it.
-        let da = head - was;
+        self.slide(old, was);
+    }
+    /// Everything that is not on the raft slides and turns past it.
+    fn slide(&mut self, old: Vec2, was: f32) {
+        let da = (self.course - was + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         let slide = spin(self.place - old, -was);
         let go = |p: Vec2| spin(p - slide, -da);
         let go3 = |p: Vec3| { let q = go(p.xz()); vec3(q.x, p.y, q.y) };
@@ -719,7 +733,7 @@ impl World {
             (Some((_, d)), None) => d > SIGHT + 25.0,
             (None, _) => false,
         };
-        if swap && !self.ashore { self.isle = None; self.trading = false; }
+        if swap && !self.ashore && !self.net.folk.iter().any(|f| f.ashore) { self.isle = None; self.trading = false; }
         if self.isle.is_none() {
             if let Some(s) = best.filter(|s| s.at.distance(self.place) < SIGHT) { self.make_isle(*s); }
         }
@@ -830,7 +844,7 @@ impl World {
             let a = (i as f32 - 1.0) * 0.8;
             let off = vec2(-side * a.cos(), a.sin()) * 4.3 * scale;
             let y = self.rng.range(0.9, 2.2);
-            self.salvage.push(Salvage { kind: Kind::Ember, pos: vec3(x + off.x, y, z + off.y), rot: a, held: false, stack: Some(id) });
+            self.salvage.push(Salvage { kind: Kind::Ember, pos: vec3(x + off.x, y, z + off.y), rot: a, held: false, by: 0, stack: Some(id) });
         }
     }
     pub fn spawn_ray(&mut self) {
@@ -1285,6 +1299,7 @@ impl World {
         };
         let item = self.tiles[&k].item;
         match item {
+            Item::Helm if self.net.folk.iter().any(|f| f.helm && f.who != self.who) => self.event("deny", "Somebody is steering"),
             Item::Helm => {
                 // Step up behind it, facing the bow.
                 let c = center(k.0, k.1);
@@ -1414,7 +1429,7 @@ impl World {
     }
     /// Drops or weighs the anchor.
     pub fn anchor(&mut self) {
-        if self.anchored && (self.ashore || self.swimming) { self.event("deny", "Get back aboard before raising the anchor"); return; }
+        if self.anchored && self.anyone_out() { self.event("deny", "Get back aboard before raising the anchor"); return; }
         self.anchored = !self.anchored;
         self.event("anchor", if self.anchored { "Anchor down" } else { "Anchor up" });
         if self.anchored { self.sail = 0.0; }
@@ -1468,7 +1483,9 @@ impl World {
 
     // ---- step ----------------------------------------------------------------
     pub fn step(&mut self, dt: f32, input: &Input) {
+        if self.net.role == Role::Guest { return self.step_guest(dt, input); }
         self.clock += dt;
+        self.muster();
         let before = self.night();
         self.time += dt / DAY_LEN;
         if before < 0.5 && self.night() >= 0.5 { self.nightfall(); }
@@ -1488,6 +1505,7 @@ impl World {
         self.step_tool(dt, input);
         if input.interact && !self.prev.interact { self.interact(); }
         self.step_sea(dt);
+        self.touch();
         self.step_rays(dt);
         self.step_vitals(dt);
         self.step_stations(dt);
@@ -1504,6 +1522,7 @@ impl World {
         }
         self.step_quest();
         self.prev = input.clone();
+        self.step_mates(dt);
     }
     fn step_weather(&mut self, dt: f32) {
         self.storm_timer -= dt;
@@ -1527,19 +1546,29 @@ impl World {
         let night = self.night() > 0.5;
         self.step_world(dt);
         let Some(isle) = &mut self.isle else { return };
-        let (off, name, cell) = (isle.pos.length(), isle.name.clone(), isle.cell);
-        let bites = isle.step_beasts(dt, isle.to(me), self.pos.y + DECK_Y, self.ashore, self.swimming, night, &mut self.rng);
+        let off = isle.pos.length();
+        let mut prey = vec![Prey { who: self.who, at: isle.to(me), h: self.pos.y + DECK_Y, ashore: self.ashore, swims: self.swimming }];
+        prey.extend(self.net.folk.iter().filter(|f| f.who != self.who).map(|f| Prey { who: f.who, at: isle.to(f.pos.xz()), h: f.pos.y + DECK_Y, ashore: f.ashore, swims: f.swims }));
+        let bites = isle.step_beasts(dt, &prey, night, &mut self.rng);
+        isle.step_poses(dt);
         for p in &mut isle.props { p.shake = (p.shake - dt * 3.0).max(0.0); }
         isle.props.retain(|p| p.hp > 0 || p.shake > 0.0);
-        let first = self.ashore && !isle.found;
-        if first { isle.found = true; }
-        if first { self.known.insert(cell, 3); self.event("land", name); }
-        for b in bites { self.wound(b); }
-        if self.trading && !self.isle.as_ref().is_some_and(|i| i.props.iter().any(|p| p.kind == PropKind::Trader && p.pos.xz().distance(i.to(me)) < 5.0)) { self.trading = false; }
+        for (who, b) in bites { if who == self.who { self.wound(b); } else { self.net.hits.push((who, b)); } }
+        self.land();
         if !self.near_told && off < 62.0 {
             self.near_told = true;
             if !self.anchored { self.event("near", "Land close by. Drop anchor to go ashore."); }
         }
+    }
+    /// Setting foot on an island, and walking away from the Tollkeeper.
+    fn land(&mut self) {
+        let me = self.pos.xz();
+        let Some(isle) = &mut self.isle else { return };
+        let (name, cell) = (isle.name.clone(), isle.cell);
+        let first = self.ashore && !isle.found;
+        if first { isle.found = true; }
+        if first { self.known.insert(cell, 3); self.event("land", name); }
+        if self.trading && !self.isle.as_ref().is_some_and(|i| i.props.iter().any(|p| p.kind == PropKind::Trader && p.pos.xz().distance(i.to(me)) < 5.0)) { self.trading = false; }
     }
     fn step_stations(&mut self, dt: f32) {
         for b in &mut self.bolts { b.t += dt * 2.2; }
@@ -1656,8 +1685,18 @@ impl World {
         }
         self.ashore = self.grounded && self.floor_at(to, self.pos.y + 0.1).is_none_or(|f| f < self.pos.y - 0.3);
         if self.ashore {
-            if !self.anchored { self.anchored = true; self.sail = 0.0; self.event("anchor", "Anchor down. The raft will wait."); }
+            self.moor();
         }
+        self.step_breath(dt);
+        if self.swimming != was_swim { self.event("splash", ""); }
+        let v = self.vel;
+        let turn = (self.yaw - self.faced + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.faced = self.yaw;
+        self.moves.step(dt, vec3(v.z * s - v.x * c, v.y, -v.x * s - v.z * c), self.grounded, self.swimming, turn / dt.max(1e-3), self.pitch);
+        let want = self.pos.y + EYE;
+        self.eye_y += (want - self.eye_y) * (1.0 - (-dt * 16.0).exp());
+    }
+    fn step_breath(&mut self, dt: f32) {
         if self.swimming && self.pos.y + EYE < -DECK_Y - 0.1 {
             self.breath -= dt;
             let me = self.pos;
@@ -1679,13 +1718,6 @@ impl World {
             if self.breath <= 0.0 { self.vigor -= dt * 14.0; self.hurt = self.hurt.max(0.6); }
         } else { self.breath = (self.breath + dt * 12.0).min(self.max_breath()); }
         self.breath = self.breath.max(0.0);
-        if self.swimming != was_swim { self.event("splash", ""); }
-        let v = self.vel;
-        let turn = (self.yaw - self.faced + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        self.faced = self.yaw;
-        self.moves.step(dt, vec3(v.z * s - v.x * c, v.y, -v.x * s - v.z * c), self.grounded, self.swimming, turn / dt.max(1e-3), self.pitch);
-        let want = self.pos.y + EYE;
-        self.eye_y += (want - self.eye_y) * (1.0 - (-dt * 16.0).exp());
     }
     fn step_tool(&mut self, dt: f32, i: &Input) {
         let press = i.action && !self.prev.action;
@@ -1711,7 +1743,7 @@ impl World {
         }
     }
     fn drop_tether(&mut self) {
-        for s in &mut self.salvage { s.held = false; }
+        for s in &mut self.salvage { if s.by == self.who { s.held = false; } }
         self.tether = Tether::Idle;
     }
     fn step_tether(&mut self, dt: f32, down: bool, press: bool) {
@@ -1748,12 +1780,13 @@ impl World {
                 if l > 3.0 { self.head.y = self.head.y.max(0.05).min(1.6); }
                 self.attract(1.3);
                 let head = self.head;
-                for s in self.salvage.iter_mut().filter(|s| s.held) {
+                for s in self.salvage.iter_mut().filter(|s| s.held && s.by == self.who) {
                     s.pos = s.pos.lerp(head - Vec3::Y * 0.1, 1.0 - (-dt * 14.0).exp());
                 }
                 if l < 1.3 {
-                    let got: Vec<Kind> = self.salvage.iter().filter(|s| s.held).map(|s| s.kind).collect();
-                    self.salvage.retain(|s| !s.held);
+                    let got: Vec<Kind> = self.salvage.iter().filter(|s| s.held && s.by == self.who).map(|s| s.kind).collect();
+                    let who = self.who;
+                    self.salvage.retain(|s| !(s.held && s.by == who));
                     self.tether = Tether::Idle;
                     for k in got { self.collect(k); }
                 }
@@ -1763,12 +1796,12 @@ impl World {
     /// The magnet grabs up to three pieces near its head.
     fn attract(&mut self, reach: f32) -> bool {
         let (most, wide) = [(3, 1.0), (3, 1.0), (5, 1.25), (8, 1.9)][self.kit[TETHER] as usize % 4];
-        let mut n = self.salvage.iter().filter(|s| s.held).count();
+        let mut n = self.salvage.iter().filter(|s| s.held && s.by == self.who).count();
         let mut got = false;
         for s in &mut self.salvage {
             if n >= most { break; }
             if !s.held && s.pos.distance(self.head) < reach * wide + if s.stack.is_some() { 0.6 } else { 0.0 } {
-                s.held = true;
+                (s.held, s.by) = (true, self.who);
                 s.stack = None;
                 n += 1;
                 got = true;
@@ -1814,7 +1847,9 @@ impl World {
         }
         if let Some(i) = &self.isle { self.salvage.retain(|s| s.held || s.stack.is_some() || i.height(s.pos.xz()) < -0.4); }
         self.salvage.retain(|s| match s.stack { Some(id) => live.contains(&id), None => s.held || s.pos.z < 34.0 && s.pos.length() < 75.0 });
-        // Swimmers pick things up by touch.
+    }
+    /// Swimmers pick things up by touch.
+    fn touch(&mut self) {
         if self.swimming {
             let p = self.pos.xz();
             if let Some(n) = self.salvage.iter().position(|s| !s.held && s.stack.is_none() && s.pos.xz().distance(p) < 1.4) {
@@ -1846,7 +1881,7 @@ impl World {
     }
     fn step_rays(&mut self, dt: f32) {
         // One at a time, and never while the raft is left alone.
-        let away = self.ashore || self.swimming;
+        let away = self.deserted();
         // By the Howl they come at any hour.
         if !self.crowned && self.isle.as_ref().is_some_and(|i| i.biome == Biome::Howl) && self.visits == 0 { self.visits = 1; self.ray_spawn = self.ray_spawn.max(40.0); }
         if self.visits > 0 && self.rays.is_empty() && !away {
@@ -1862,7 +1897,8 @@ impl World {
             r.flash = (r.flash - dt * 3.0).max(0.0);
             if r.stun > 0.0 { continue; }
             r.timer -= dt;
-            let player = self.pos.xz();
+            let prey = self.swimmer(r.pos.xz());
+            let player = prey.map_or(self.pos.xz(), |p| p.1);
             let (goal, depth, speed): (Vec2, f32, f32) = match r.state {
                 RayState::Circle => {
                     if r.timer <= 0.0 {
@@ -1870,19 +1906,19 @@ impl World {
                         // Nothing in the dark to chew on: it moves on.
                         if r.target.is_some() { r.state = RayState::Approach; r.timer = 20.0; } else { r.state = RayState::Flee; r.timer = 9.0; }
                     }
-                    if self.swimming && r.pos.xz().distance(player) < 9.0 { r.state = RayState::Hunt; r.timer = 2.5; }
+                    if prey.is_some() && r.pos.xz().distance(player) < 9.0 { r.state = RayState::Hunt; r.timer = 2.5; }
                     let ahead = r.pos.z.atan2(r.pos.x) + 0.55 * r.orbit;
                     (vec2(ahead.cos(), ahead.sin()) * (self.extent() + 9.0), -0.45, 3.2)
                 }
                 RayState::Hunt => {
-                    if !self.swimming || r.pos.xz().distance(player) > 16.0 {
+                    if prey.is_none() || r.pos.xz().distance(player) > 16.0 {
                         r.state = RayState::Circle;
                         r.timer = self.rng.range(8.0, 14.0);
                     } else if r.pos.xz().distance(player) < 2.0 && r.timer <= 0.0 {
                         // One bump, then it loses interest.
                         r.state = RayState::Flee;
                         r.timer = 9.0;
-                        self.wound(10.0);
+                        match prey { Some((who, _)) if who != self.who => self.net.hits.push((who, 10.0)), _ => self.wound(10.0) }
                     }
                     (player, -0.25, 3.6)
                 }
@@ -2060,7 +2096,10 @@ impl World {
 
     // ---- save ------------------------------------------------------------------
     pub fn save(&self) -> String {
-        serde_json::to_string(&Save {
+        serde_json::to_string(&self.record()).unwrap_or_default()
+    }
+    fn record(&self) -> Save {
+        Save {
             tiles: self.tiles.iter().map(|(k, v)| (*k, v.clone())).collect(),
             edges: self.edges.iter().map(|(k, v)| (*k, *v)).collect(),
             inv: vec![], pods: 0, flasks: 0, pack: self.pack.clone(), kit: self.kit.to_vec(),
@@ -2068,11 +2107,12 @@ impl World {
             heart: self.heart, time: self.time, quest: self.quest, repelled: self.repelled,
             glazes: self.glazes.iter().map(|(k, v)| (*k, *v)).collect(), patterns: self.patterns, isles: self.isles, ver: 3, gear: self.gear,
             seed: self.seed, place: self.place.into(), course: self.course, known: self.known.iter().map(|(c, k)| (*c, *k)).collect(), lit: self.lit.iter().copied().collect(), pearls: self.pearls, extras: self.extras,
-            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned,
-        }).unwrap_or_default()
+            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned, crew: self.crew(),
+        }
     }
     pub fn load(&mut self, s: &str) -> bool {
         let Ok(s) = serde_json::from_str::<Save>(s) else { return false };
+        self.net.known = s.crew.iter().take(coop::BUNKS).cloned().collect();
         if !s.tiles.iter().any(|(k, t)| *k == (0, 0, 0) && t.item == Item::Heart) || s.heart > 3 { return false; }
         self.tiles = s.tiles.into_iter().collect();
         self.edges = s.edges.into_iter().collect();
@@ -2168,7 +2208,7 @@ mod tests {
         w.salvage.clear();
         w.put([0; 5]);
         w.pitch = 0.0;
-        w.salvage.push(Salvage { kind: Kind::Glass, pos: vec3(0.0, 0.0, -14.0), rot: 0.0, held: false, stack: None });
+        w.salvage.push(Salvage { kind: Kind::Glass, pos: vec3(0.0, 0.0, -14.0), rot: 0.0, held: false, by: 0, stack: None });
         // Keep it on the line of fire while it drifts.
         for n in 0..600 {
             w.step(DT, &Input { action: n < 25, ..Default::default() });
@@ -2640,7 +2680,7 @@ mod tests {
         w.edges.insert(edge_key(0, -1, 0, 4), EdgeKind::Net);
         w.put([0; 5]);
         w.salvage.clear();
-        w.salvage.push(Salvage { kind: Kind::Glass, pos: vec3(0.0, 0.0, -8.0), rot: 0.0, held: false, stack: None });
+        w.salvage.push(Salvage { kind: Kind::Glass, pos: vec3(0.0, 0.0, -8.0), rot: 0.0, held: false, by: 0, stack: None });
         run(&mut w, 8.0, &Input::default());
         assert!(w.raws()[3] >= 2, "net missed");
         let mut w = world();

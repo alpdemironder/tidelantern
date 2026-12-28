@@ -4,7 +4,7 @@ use crate::util::*;
 use glam::*;
 
 /// Slider values, 0 to 1 unless noted. The page names them in the same order.
-pub const PARAMS: usize = 30;
+pub const PARAMS: usize = 40;
 pub type Params = [f32; PARAMS];
 pub const FRAME: usize = 0; // narrow to broad
 pub const HEIGHT: usize = 1;
@@ -37,11 +37,23 @@ pub const COAT: usize = 26;
 pub const LEGS: usize = 27; // belt, boots and gloves
 pub const HELMET: usize = 28;
 pub const METAL: usize = 29;
+pub const PATTERN: usize = 30;
+pub const COAT2: usize = 31;
+pub const SHAPE: usize = 32;
+pub const VISOR: usize = 33;
+pub const CREST: usize = 34;
+pub const BACK: usize = 35;
+pub const SCARF: usize = 36;
+pub const GLOVES: usize = 37;
+pub const EMBLEM: usize = 38;
+pub const ACCENT: usize = 39; // crest, scarf and cape
 pub const DEFAULT: Params = [
     0.5, 0.5, 0.4, 0.45, 0.24, 0.5, 0.5, 0.45, 0.5, 0.5, 0.45, 0.5, 0.5, 0.5, 0.45, 0.45, 0.5, 0.5, 0.5, 0.45, 0.25, 0.15, 2.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+    0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0,
 ];
 /// Whole-number choices and how many of each there are.
-pub const CHOICES: [(usize, usize); 8] = [(HAIR, 8), (HAIRC, 9), (BEARD, 6), (EYEC, 6), (COAT, 10), (LEGS, 6), (HELMET, 2), (METAL, 6)];
+pub const CHOICES: [(usize, usize); 18] = [(HAIR, 8), (HAIRC, 9), (BEARD, 6), (EYEC, 6), (COAT, 10), (LEGS, 6), (HELMET, 2), (METAL, 6),
+    (PATTERN, 6), (COAT2, 10), (SHAPE, 5), (VISOR, 6), (CREST, 5), (BACK, 4), (SCARF, 2), (GLOVES, 2), (EMBLEM, 6), (ACCENT, 10)];
 pub fn clean(p: &[f32]) -> Params {
     let mut o = DEFAULT;
     for (i, v) in p.iter().take(PARAMS).enumerate() {
@@ -52,6 +64,14 @@ pub fn clean(p: &[f32]) -> Params {
     o[HELMET] = 1.0;
     o
 }
+/// The choices packed for sending: one byte each.
+pub fn pack(p: &Params) -> String { crate::world::coop::to64(&p.iter().enumerate().map(|(i, v)| if CHOICES.iter().any(|c| c.0 == i) { *v as u8 } else { (v * 255.0).round() as u8 }).collect::<Vec<_>>()) }
+pub fn unpack(s: &str) -> Params {
+    let b = crate::world::coop::from64(s).unwrap_or_default();
+    clean(&b.iter().enumerate().map(|(i, v)| if CHOICES.iter().any(|c| c.0 == i) { *v as f32 } else { *v as f32 / 255.0 }).collect::<Vec<_>>())
+}
+/// The suit's second colour and its pattern, for the shader.
+pub fn wear(p: &Params) -> Vec4 { COAT_COL[p[COAT2] as usize].extend(p[PATTERN]) }
 /// Joints of the resting body.
 pub fn joints(p: &Params) -> crate::pose::Joints {
     let b = Body::new(p);
@@ -74,6 +94,7 @@ const M_LEGS: f32 = 4.0;
 const M_LEATHER: f32 = 5.0;
 const M_METAL: f32 = 6.0;
 const M_PANE: f32 = 7.0;
+const M_CLOTH: f32 = 8.0;
 #[derive(Default)]
 pub struct Mesh { pub v: Vec<f32>, pub i: Vec<u32> }
 impl Mesh {
@@ -405,15 +426,19 @@ pub const COAT_COL: [Vec3; 10] = [vec3(0.33, 0.235, 0.125), vec3(0.50, 0.46, 0.3
 const LEG_COL: [Vec3; 6] = [vec3(0.115, 0.058, 0.030), vec3(0.022, 0.022, 0.025), vec3(0.230, 0.040, 0.025), vec3(0.330, 0.200, 0.095), vec3(0.120, 0.125, 0.130), vec3(0.500, 0.480, 0.430)];
 /// Helmet and breastplate: copper, brass, steel, sea-worn green, black iron, white enamel.
 const METAL_COL: [Vec3; 6] = [vec3(0.72, 0.32, 0.17), vec3(0.74, 0.50, 0.17), vec3(0.50, 0.51, 0.52), vec3(0.20, 0.40, 0.33), vec3(0.060, 0.060, 0.065), vec3(0.70, 0.68, 0.62)];
+/// Window glass: smoke, gold, sea, rose, violet, ember.
+const VISOR_COL: [Vec3; 6] = [Vec3::ONE, vec3(1.9, 1.15, 0.35), vec3(0.35, 1.35, 1.45), vec3(1.7, 0.60, 0.75), vec3(0.95, 0.55, 1.75), vec3(1.9, 0.55, 0.18)];
 const HC: Vec3 = vec3(0.0, 1.618, -0.004);
 const HR: f32 = 0.166;
 /// Spun metal helmet with a round front window, two barred side windows, valve and hose fitting.
 /// Solid behind the glass, so that a coarse mesh has no thin walls to tear.
-fn helmet(p: Vec3) -> f32 {
+fn helmet(p: Vec3, shape: usize) -> f32 {
     let c = p - HC;
-    let r = vec3(c.x, c.y * 0.985, c.z).length();
+    // The bell stands taller over the crown.
+    let r = vec3(c.x, c.y * if shape == 4 { l(0.985, 0.86, smooth(0.0, 0.10, c.y)) } else { 0.985 }, c.z).length();
     let mut d = smax(r - HR - 0.0035, 1.484 - p.y, 0.004);
     d = smin(d, ((vec2(p.x, p.z + 0.006).length() - 0.110).abs() - 0.0090).max((p.y - 1.502).abs() - 0.0095) - 0.0015, 0.010);
+    if shape == 1 { for x in [-0.062f32, 0.0, 0.062] { let w = (HR * HR - x * x).sqrt(); d = smin(d, vec2(c.x - x, (vec2(c.y, c.z).length() - w).max(-c.y - 0.02)).length() - 0.0075, 0.006); } }
     let mut port = |axis: Vec3, w: f32, bars: bool| {
         let t = c.dot(axis);
         if t < 0.0 { return; }
@@ -430,14 +455,49 @@ fn helmet(p: Vec3) -> f32 {
         d = smin(d, (c - b).length() - 0.0052, 0.0015);
         if bars { for x in [-0.4f32, 0.4] { d = d.min(((vec2(o.dot(side) - x * w, t - lip - 0.012)).length() - 0.0032).max(a - w - 0.003)); } }
     };
-    port(vec3(0.0, -0.02, 1.0).normalize(), 0.078, false);
+    port(vec3(0.0, -0.02, 1.0).normalize(), if shape == 2 { 0.096 } else { 0.078 }, shape == 3);
     port(vec3(0.985, 0.02, 0.17).normalize(), 0.046, true);
     port(vec3(-0.985, 0.02, 0.17).normalize(), 0.046, true);
     // Exhaust valve, air elbow at the back, lifting eye on the crown.
     d = smin(d, cap(p, HC + vec3(0.118, -0.085, 0.060), HC + vec3(0.150, -0.105, 0.085), 0.015, 0.018), 0.006);
     d = smin(d, cap(p, HC + vec3(-0.050, 0.020, -0.150), HC + vec3(-0.060, 0.000, -0.190), 0.017, 0.015), 0.008);
-    let e = c - vec3(0.0, HR + 0.014, 0.0);
+    let e = c - vec3(0.0, if shape == 4 { HR / 0.86 } else { HR } + 0.014, 0.0);
     smin(d, (vec2(vec2(e.x, e.y).length() - 0.013, e.z).length()) - 0.0040, 0.006)
+}
+/// What stands on the helmet: a brush, a fin, a brow lamp, twin fins.
+fn crest(p: Vec3, kind: usize, shape: usize) -> f32 {
+    let c = p - HC;
+    let top = if shape == 4 { 0.188 } else { 0.168 };
+    let a = c.z.atan2(c.y);
+    let r = vec2(c.y, c.z).length();
+    match kind {
+        1 => { let h = 0.080 * smooth(1.25, 0.2, a.abs()); let tuft = 0.004 * ((a * 46.0).sin() + (r * 160.0 + a * 9.0).sin()); (c.x.abs() - 0.013 - 0.012 * smooth(top, top + 0.07, r) + tuft * 0.5).max(r - top - h - tuft).max(a.abs() - 1.2) * 0.7 }
+        2 => { let h = 0.075 * smooth(0.6, -1.0, a) * smooth(-1.75, -1.0, a); (c.x.abs() - 0.0065).max(r - top - h).max((a + 0.55).abs() - 1.2) * 0.7 }
+        3 => { let b = vec3(0.0, 0.128, 0.128); smin((c - b).length() - 0.027, cap(c, vec3(0.0, 0.10, 0.09), b, 0.024, 0.020), 0.006) }
+        _ => { let q = vec3(c.x.abs(), c.y, c.z) - vec3(0.105, 0.118, -0.02); let f = vec2(q.dot(vec3(0.66, 0.75, 0.0)), q.z + 0.35 * q.dot(vec3(0.66, 0.75, 0.0))); (q.dot(vec3(0.75, -0.66, 0.0)).abs() - 0.0065).max((f / vec2(0.080, 0.055)).length() * 0.055 - 0.055) }
+    }
+}
+/// Air tanks on the back: one or two, with a valve and straps.
+fn tanks(p: Vec3, two: bool) -> f32 {
+    let q = if two { vec3(p.x.abs() - 0.062, p.y, p.z) } else { p - Vec3::X * 0.045 };
+    let r = if two { 0.050 } else { 0.060 };
+    let mut d = cap(q, vec3(0.0, 1.11, -0.232), vec3(0.0, 1.34, -0.232), r, r);
+    d = smin(d, cap(q, vec3(0.0, 1.38, -0.232), vec3(0.0, 1.435, -0.232), 0.016, 0.013), 0.008);
+    for y in [1.14f32, 1.30] { d = smin(d, ((vec2(q.x, q.z + 0.232).length() - r - 0.003).abs() - 0.004).max((q.y - y).abs() - 0.011), 0.003); }
+    d
+}
+fn scarf(p: Vec3) -> f32 {
+    let ring = vec2(vec2(p.x, (p.z + 0.004) * 0.94).length() - 0.142, (p.y - 1.462 - 0.012 * p.z / 0.14) * 0.85).length() - 0.026 - 0.004 * ((p.x.atan2(p.z)) * 7.0 + p.y * 60.0).sin();
+    let t = ((1.45 - p.y) / 0.24).clamp(0.0, 1.0);
+    let q = p - vec3(0.070 + 0.018 * t, 0.0, 0.150 + 0.026 * (t * 3.0).sin());
+    let tail = (q.x.abs() - 0.024 - 0.012 * t).max(q.z.abs() - 0.0085 - 0.003 * (q.x * 170.0).sin()).max((p.y - 1.335).abs() - 0.115) * 0.8;
+    smin(ring, tail, 0.012)
+}
+fn cape(p: Vec3) -> f32 {
+    let t = ((1.44 - p.y) / 0.86).clamp(0.0, 1.0);
+    let half = l(0.150, 0.235, t.powf(0.7));
+    let bend = -0.150 - 0.100 * smooth(0.0, 0.25, t) - 0.075 * t + 0.42 * p.x * p.x + 0.011 * (p.x * 46.0).cos() * smooth(0.05, 0.6, t);
+    ((p.z - bend).abs() - 0.0085).max(p.x.abs() - half).max((p.y - 1.01).abs() - 0.43) * 0.72
 }
 /// Ribbed air hose from the helmet down to the belt.
 fn hose(p: Vec3) -> f32 {
@@ -507,16 +567,26 @@ pub fn build(p: &Params, detail: u8) -> Mesh {
     net(vec3(-0.25, 0.965, -0.22), vec3(0.25, 1.055, 0.27), mh, &|q| body.belt(q, p).0, |q, _| if body.belt(q, p).1 { (vec3(0.085, 0.088, 0.095), M_METAL, 0.62) } else { (trim, M_LEATHER, 0.5) }, &mut out);
     net(vec3(-0.19, -0.02, -0.15), vec3(0.19, 0.32, 0.24), bh * 0.8, &|q| body.boots(q), |q, _| if q.y < 0.026 { (vec3(0.10, 0.10, 0.105), M_METAL, 0.60) } else if q.z > 0.128 { (metal * 0.9, M_METAL, gloss + 0.12) } else { (trim, M_LEATHER, 0.46) }, &mut out);
     if worn {
-        net(vec3(-0.200, 1.480, -0.225), vec3(0.200, 1.845, 0.205), mh, &helmet, |_, _| (metal, M_METAL, gloss), &mut out);
+        let shape = p[SHAPE] as usize;
+        let accent = COAT_COL[p[ACCENT] as usize];
+        net(vec3(-0.200, 1.480, -0.225), vec3(0.200, 1.865, 0.205), mh, &|q| helmet(q, shape), |_, _| (metal, M_METAL, gloss), &mut out);
+        let kind = p[CREST] as usize;
+        if kind > 0 { net(vec3(-0.20, 1.60, -0.29), vec3(0.20, 1.915, 0.27), mh * 0.9, &|q| crest(q, kind, shape), |q, _| match kind { 1 => (accent, M_CLOTH, 0.80), 3 if q.z > 0.140 => (vec3(0.95, 0.80, 0.50), M_METAL, 0.12), _ => (metal, M_METAL, gloss) }, &mut out); }
+        match p[BACK] as usize {
+            0 => {}
+            3 => net(vec3(-0.26, 0.56, -0.40), vec3(0.26, 1.46, -0.10), pick(0.014, 0.009, 0.006), &cape, |_, _| (accent, M_CLOTH, 0.82), &mut out),
+            n => net(vec3(-0.13, 1.03, -0.31), vec3(0.13, 1.46, -0.15), mh, &|q| tanks(q, n == 2), |_, _| (metal, M_METAL, gloss), &mut out),
+        }
+        if p[SCARF] > 0.5 { net(vec3(-0.20, 1.20, -0.20), vec3(0.20, 1.52, 0.23), mh, &scarf, |_, _| (accent, M_CLOTH, 0.82), &mut out); }
         net(vec3(-0.26, 1.02, -0.32), vec3(-0.02, 1.65, -0.11), mh, &hose, |_, _| (vec3(0.030, 0.030, 0.033), M_LEATHER, 0.55), &mut out);
         // Panes: shallow glass discs set in the frames.
-        for (axis, w) in [(vec3(0.0, -0.02, 1.0), 0.0775f32), (vec3(0.985, 0.02, 0.17), 0.0455), (vec3(-0.985, 0.02, 0.17), 0.0455)] {
+        for (axis, w) in [(vec3(0.0, -0.02, 1.0), if shape == 2 { 0.0955 } else { 0.0775f32 }), (vec3(0.985, 0.02, 0.17), 0.0455), (vec3(-0.985, 0.02, 0.17), 0.0455)] {
             let axis = axis.normalize();
             let side = axis.cross(Vec3::Y).normalize();
             let up = side.cross(axis);
             let lip = (HR * HR - w * w).sqrt();
             let mut last: Vec<u32> = vec![];
-            for r in 0..=5 { let f = r as f32 / 5.0; let ring: Vec<u32> = (0..=28).map(|k| { let a = k as f32 / 28.0 * std::f32::consts::TAU; let o = (side * a.cos() + up * a.sin()) * f; out.push(HC + axis * (lip + 0.012 - 0.010 * f * f) + o * w, (axis + o * 0.35).normalize(), Vec3::ONE, M_PANE, 0.05, side) }).collect();
+            for r in 0..=5 { let f = r as f32 / 5.0; let ring: Vec<u32> = (0..=28).map(|k| { let a = k as f32 / 28.0 * std::f32::consts::TAU; let o = (side * a.cos() + up * a.sin()) * f; out.push(HC + axis * (lip + 0.012 - 0.010 * f * f) + o * w, (axis + o * 0.35).normalize(), VISOR_COL[p[VISOR] as usize], M_PANE, 0.05, side) }).collect();
                 if r > 0 { for k in 0..28 { out.i.extend([last[k], ring[k], ring[k + 1], last[k], ring[k + 1], last[k + 1]]); } } last = ring; }
         }
     }
@@ -524,6 +594,8 @@ pub fn build(p: &Params, detail: u8) -> Mesh {
     for s in [-1.0f32, 1.0] {
         let c = vec3(w.x * s, w.y - 0.075, w.z + 0.012);
         net(c - vec3(0.075, 0.125, 0.085), c + vec3(0.075, 0.115, 0.085), pick(0.0090, 0.0055, 0.0034), &|q| body.hands(q), |q, _| {
+            // A gloss above 1 marks a glove: it still bends like a hand.
+            if p[GLOVES] > 0.5 { return (trim, M_SKIN, 1.55); }
             let red = smooth(0.0, 0.10, w.y - 0.08 - q.y);
             (tone * Vec3::ONE.lerp(vec3(1.06, 0.80, 0.78), red * 0.6), M_SKIN, 0.55)
         }, &mut out);
@@ -741,7 +813,7 @@ mod tests {
         let n = (m.v.len() / FLOATS) as u32;
         assert!(m.v.iter().all(|v| v.is_finite()), "bad number for {p:?}");
         assert!(m.i.iter().all(|i| *i < n));
-        for c in m.v.chunks(FLOATS) { assert!(c[1] > -0.02 && c[1] < 1.90 && c[0].abs() < 0.5 && c[2].abs() < 0.5, "vertex out at {:?} for {p:?}", &c[..3]); }
+        for c in m.v.chunks(FLOATS) { assert!(c[1] > -0.02 && c[1] < 1.95 && c[0].abs() < 0.5 && c[2].abs() < 0.5, "vertex out at {:?} for {p:?}", &c[..3]); }
         m
     }
     #[test]
@@ -768,12 +840,23 @@ mod tests {
         for _ in 0..12 { let v: Vec<f32> = (0..PARAMS).map(|_| r.f() * 1.0).collect(); check(&clean(&v)); }
     }
     #[test]
+    fn a_cape_hangs_straight() {
+        let mut p = DEFAULT;
+        p[BACK] = 3.0;
+        let m = build(&p, 0);
+        let x: Vec<f32> = m.v.chunks(14).filter(|c| c[9] > 7.5).map(|c| c[0]).collect();
+        let (lo, hi) = x.iter().fold((9.0f32, -9.0f32), |a, v| (a.0.min(*v), a.1.max(*v)));
+        assert!(x.len() > 100 && (lo + hi).abs() < 0.02 && hi > 0.2, "{lo} {hi}");
+    }
+    #[test]
     fn junk_is_cleaned() {
         let p = clean(&[f32::NAN, 9.0, -4.0]);
         assert_eq!((p[0], p[1], p[2]), (DEFAULT[0], 1.0, 0.0));
         let mut bare = DEFAULT;
         bare[HELMET] = 0.0;
         assert_eq!(clean(&bare)[HELMET], 1.0, "the helmet hides the face");
+        assert_eq!(unpack(&pack(&p))[1], 1.0);
+        assert_eq!(unpack("!"), DEFAULT);
         let mut big = [99.0; 60];
         big[HAIR] = 1e9;
         assert_eq!(clean(&big)[HAIR], 7.0);

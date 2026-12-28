@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
+import android.net.wifi.WifiManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.View;
@@ -30,6 +31,8 @@ public final class MainActivity extends Activity {
     /** The player's own saves, apart from the autosave so that writing that stays quick. */
     private SharedPreferences saves;
     private boolean front;
+    /** Without it many phones drop the call that asks which rafts are open. */
+    private WifiManager.MulticastLock hear;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -54,7 +57,7 @@ public final class MainActivity extends Activity {
         page.getSettings().setMediaPlaybackRequiresUserGesture(false);
         page.addJavascriptInterface(new Bridge(), "TideApp");
         page.setWebViewClient(new WebViewClient() {
-            // Only files packed in the app are ever served; the app has no network permission.
+            // Only files packed in the app are ever served; the network is only used by the Rust side, for friends on the same Wi-Fi.
             @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 String p = r.getUrl().getPath();
                 try {
@@ -100,12 +103,17 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         front = true;
+        try {
+            if (hear == null) { hear = ((WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).createMulticastLock("tidelantern"); hear.setReferenceCounted(false); }
+            hear.acquire();
+        } catch (RuntimeException e) { hear = null; }
         gl.onResume();
         page.onResume();
         page.evaluateJavascript("window.tideFront&&tideFront(true)", null);
     }
     @Override protected void onPause() {
         front = false;
+        if (hear != null) hear.release();
         // The page saves first; only then is it put to sleep.
         page.evaluateJavascript("window.tideFront&&tideFront(false)", r -> { if (!front) page.onPause(); });
         gl.onPause();

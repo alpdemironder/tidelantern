@@ -8,8 +8,8 @@ void main(){
   float wide=mix(.006,.045,smoothstep(1.16,1.32,p.y));
   float arm=smoothstep(in0-wide,in0+wide,x)*step(.70,p.y)*step(p.y,1.47);
   bool hand=aM.x<.5&&p.y<1.3; if(hand) arm=1.;
-  if(aM.x>4.5&&p.y>1.03) arm=0.; // metal, belt, hose and glass
-  float leg=smoothstep(.965,.800,p.y)*(1.-step(.5,arm));
+  if(aM.x>4.5&&p.y>1.03||aM.x>7.5) arm=0.; // metal, belt, hose, glass and loose cloth
+  float leg=smoothstep(.965,.800,p.y)*(1.-step(.5,arm))*step(aM.x,7.5);
   mat4 m;
   if(arm>0.){
     int b=9+s*4;
@@ -31,5 +31,6 @@ void main(){
   // Breathing lifts the chest a little.
   p.z+=uGait.x*.004*smoothstep(1.05,1.25,p.y)*smoothstep(1.42,1.30,p.y)*step(0.,aN.z)*(1.-arm);
   vO=aP; vON=aN; vC=aC; vM=aM; m=uModel*m; mat3 r=mat3(m); vN=r*aN; vT=r*aT; vP=(m*vec4(p,1)).xyz;
+  if(aM.x>7.5&&p.y<1.40){ vec3 g=windAt(vP.xz); float f=smoothstep(1.40,.62,p.y); f*=f; vP.xz+=g.xy*(g.z*.10+sin(uTime*5.+p.y*9.+p.x*14.)*.030*(.3+g.z))*f; }
   if(aM.x>1.5&&aM.x<2.5&&aM.y<=1.){ vec3 g=windAt(vP.xz); float f=aM.y*aM.y*smoothstep(1.74,1.50,p.y+.0)*.5+aM.y*aM.y*.12; vP.xz+=g.xy*(g.z*.045+sin(uTime*7.+p.x*40.)*.008*(.3+g.z))*f; } gl_Position=uVP*vec4(vP,1);
 }

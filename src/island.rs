@@ -71,6 +71,8 @@ pub struct Island {
     pub h: Vec<f32>,
     pub props: Vec<Prop>,
     pub beasts: Vec<Beast>,
+    /// Animals that have just died, and for how long.
+    pub fallen: Vec<(Beast, f32)>,
     pub found: bool,
     pub deep: Deep,
     pub dived: bool,
@@ -231,7 +233,7 @@ impl Island {
         const B: [&str; 7] = ["holm", "skerry", "reach", "crown", "mere", "rest", "fold"];
         let name = format!("{}{}", A[rng.idx(A.len())], B[rng.idx(B.len())]);
         let name = biome.title().map_or(name, str::to_string);
-        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), h, props: vec![], beasts: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
+        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), h, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
         if biome == Biome::Bluehole { isle.deep = Deep::Glowgarden; }
         if biome == Biome::Shoals { isle.deep = Deep::Shipgrave; }
         if biome == Biome::Stair { isle.deep = Deep::Sunkencourt; }
@@ -241,6 +243,12 @@ impl Island {
         isle
     }
     fn at(&self, x: usize, y: usize) -> f32 { self.h[y.min(N - 1) * N + x.min(N - 1)] }
+    /// Eases how everything holds itself, and lets the dead lie a while.
+    pub fn step_poses(&mut self, dt: f32) {
+        for b in &mut self.beasts { b.pose(dt); }
+        for f in &mut self.fallen { f.1 += dt; f.0.pose(dt); f.0.flash = (f.0.flash - dt * 3.0).max(0.0); }
+        self.fallen.retain(|f| f.1 < 3.6);
+    }
     /// Height at a point in island space.
     pub fn local(&self, p: Vec2) -> f32 {
         let g = (p + SIZE * 0.5) / CELL;

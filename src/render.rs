@@ -27,7 +27,7 @@ pub struct Renderer {
     shadow: [(glow::Framebuffer, glow::Texture, i32); 2],
     hgt: glow::Texture,
     land: Option<(u32, glow::VertexArray, [glow::Buffer; 2], i32)>,
-    human: Option<(glow::VertexArray, [glow::Buffer; 2], i32)>,
+    humans: [Option<(glow::VertexArray, [glow::Buffer; 2], i32)>; 5],
     t: HashMap<&'static str, Target>,
     size: (i32, i32),
     pub quality: i32, // 0 low, 1 medium, 2 high
@@ -63,7 +63,7 @@ impl Renderer {
             const L: &str = include_str!("shaders/lit.glsl");
             const I: &str = include_str!("shaders/isle.glsl");
             let full = format!("{C}{}", include_str!("shaders/full.vert"));
-            let mv = format!("{C}{}", include_str!("shaders/mesh.vert"));
+            let mv = format!("{C}{}", include_str!("shaders/mesh.vert").replace("//BEASTS", include_str!("shaders/beasts.glsl")));
             let mf = format!("{C}{L}{}", include_str!("shaders/mesh.frag"));
             let mut progs = HashMap::new();
             let mut add = |n: &'static str, v: &str, f: String| -> Result<(), String> { progs.insert(n, Self::compile(&gl, n, v, &f)?); Ok(()) };
@@ -157,7 +157,7 @@ impl Renderer {
             let shadow = [cascade([1024, 1536, 2048][quality as usize])?, cascade([768, 1024, 2048][quality as usize])?];
 
             let shore = gl.create_texture()?;
-            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, human: None, t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
+            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
             r.make_textures()?;
             Ok(r)
         }
@@ -276,11 +276,11 @@ impl Renderer {
             for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
         }
     }
-    /// Uploads the player's body.
-    pub fn set_human(&mut self, m: &crate::human::Mesh) {
+    /// Uploads somebody's body: 0 is the player, the rest are friends.
+    pub fn set_human(&mut self, slot: usize, m: &crate::human::Mesh) {
         let gl = &self.gl;
         unsafe {
-            if let Some((v, b, _)) = self.human.take() { gl.delete_vertex_array(v); for x in b { gl.delete_buffer(x); } }
+            if let Some((v, b, _)) = self.humans[slot].take() { gl.delete_vertex_array(v); for x in b { gl.delete_buffer(x); } }
             let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vb));
@@ -289,15 +289,19 @@ impl Renderer {
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(m.i.as_ptr() as *const u8, m.i.len() * 4), glow::STATIC_DRAW);
             for (k, n, o) in [(0, 3, 0), (1, 3, 3), (2, 3, 6), (3, 2, 9), (4, 3, 11)] { gl.enable_vertex_attrib_array(k); gl.vertex_attrib_pointer_f32(k, n, glow::FLOAT, false, crate::human::FLOATS as i32 * 4, o * 4); }
             gl.bind_vertex_array(None);
-            self.human = Some((vao, [vb, ib], m.i.len() as i32));
+            self.humans[slot] = Some((vao, [vb, ib], m.i.len() as i32));
         }
     }
     fn draw_human(&self, p: &'static str, s: &Scene) {
-        let (Some((v, _, n)), Some(h)) = (&self.human, &s.human) else { return };
+        for h in &s.humans { self.draw_one(p, h); }
+    }
+    fn draw_one(&self, p: &'static str, h: &crate::scene::Body) {
+        let Some((v, _, n)) = &self.humans[h.slot.min(4)] else { return };
         self.f(p, "uModel", &h.model.to_cols_array());
         self.f(p, "uGait", &h.gait.to_array());
         if let Some(l) = self.progs[p].loc.get("uB") { let b: Vec<f32> = h.bones.iter().flat_map(|m| m.to_cols_array()).collect(); unsafe { self.gl.uniform_matrix_4_f32_slice(Some(l), false, &b); } }
         self.f(p, "uSkin", &h.skin.to_array());
+        self.f(p, "uWear", &h.wear.to_array());
         unsafe { self.gl.bind_vertex_array(Some(*v)); self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0); }
     }
     /// Builds the terrain mesh and height texture when a new island comes up.
@@ -495,10 +499,10 @@ impl Renderer {
             self.common("mesh", s, w, s.cam, vp, sm);
             self.f("mesh", "uClip", &[0.0]);
             self.draw(&s.main, true, true, false);
-            if s.human.as_ref().is_some_and(|h| h.seen) {
+            if s.humans.iter().any(|h| h.seen) {
                 self.common("human", s, w, s.cam, vp, sm);
                 self.f("human", "uClip", &[0.0]);
-                self.draw_human("human", s);
+                for h in s.humans.iter().filter(|h| h.seen) { self.draw_one("human", h); }
             }
             self.common("land", s, w, s.cam, vp, sm);
             self.f("land", "uClip", &[0.0]);

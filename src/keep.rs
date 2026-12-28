@@ -144,6 +144,9 @@ impl World {
             let (t, n) = match self.rng.f() { r if r < 0.26 => (Thing::Copper, 2), r if r < 0.48 => (Thing::Shell, 2), r if r < 0.66 => (Thing::Slate, 1), r if r < 0.84 => (Thing::Glass, 1), r if r < 0.94 => (Thing::Kelp, 2), _ => (Thing::Ember, 1) };
             if self.to_crates(t as u8, n) < n { self.tiles.get_mut(&k).unwrap().grow = 0.0; }
         }
+        self.watch_chest();
+    }
+    pub(super) fn watch_chest(&mut self) {
         if let Some(k) = self.chest {
             if !self.aboard() || center(k.0, k.1).distance(self.pos.xz()) > 3.6 || !self.tiles.get(&k).is_some_and(|t| t.bag.is_some()) { self.chest = None; }
         }
@@ -239,7 +242,9 @@ impl World {
         // Its own kind notice.
         if kind.herds() { for o in isle.beasts.iter_mut().filter(|o| o.kind == kind && o.pos.distance(pos) < 14.0) { o.struck(); } }
         if !dead { self.event("hit", ""); return; }
-        isle.beasts.swap_remove(n);
+        let mut b = isle.beasts.swap_remove(n);
+        b.act = Act::Rest(0.0);
+        isle.fallen.push((b, 0.0));
         let loot = kind.loot();
         self.give_all(&some(loot));
         let say: Vec<String> = loot.iter().map(|(t, n)| format!("+{n} {}{}", ABOUT[*t as usize].0, if *t == Thing::Pod && *n > 1 { "s" } else { "" })).collect();
@@ -255,7 +260,7 @@ impl World {
         r.timer = 7.0;
         (r.burn, r.stun) = (0.0, 0.0);
         self.repelled += 1;
-        self.salvage.push(Salvage { kind: Kind::Capsule, pos: vec3(pos.x, 0.0, pos.z), rot: 0.0, held: false, stack: None });
+        self.salvage.push(Salvage { kind: Kind::Capsule, pos: vec3(pos.x, 0.0, pos.z), rot: 0.0, held: false, by: 0, stack: None });
         self.give(Thing::Ember, 1);
         self.give(Thing::Hide, 1);
         self.event("repel", "Veilray driven off  +1 ember  +1 hide");

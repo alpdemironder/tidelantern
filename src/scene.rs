@@ -10,6 +10,12 @@ pub const INST: usize = 20;
 #[derive(Clone, Copy)]
 pub struct Look { pub tint: Vec3, pub emi: f32, pub anim: f32, pub phase: f32, pub dmg: f32, pub flash: f32 }
 pub const PLAIN: Look = Look { tint: Vec3::ONE, emi: 1.0, anim: 0.0, phase: 0.0, dmg: 0.0, flash: 0.0 };
+fn id_of(k: crate::island::Species) -> usize { crate::island::SPECIES.iter().position(|s| *s == k).unwrap_or(0) }
+/// What `beasts.glsl` needs to move an animal, packed into one instance.
+fn living(kind: f32, phase: f32, run: f32, strike: f32, head: f32, flash: f32, seed: f32, tint: Vec3) -> Look {
+    let phase = if kind == 12.0 { phase.fract() } else { phase.rem_euclid(std::f32::consts::TAU * 2.0) };
+    Look { anim: kind, phase, dmg: run.clamp(0.0, 2.0) + 4.0 * (64.0 + (strike.clamp(-1.0, 1.0) * 63.0).round()), flash: flash.clamp(0.0, 0.98) + 32.0 + (head.clamp(-1.0, 1.0) * 32.0).round(), emi: 1.0 + seed / 64.0, tint }
+}
 #[derive(Default)]
 /// Instances by model. Those near the eye come first and are counted, so they can be drawn in full detail.
 pub struct Batch(pub Vec<Vec<f32>>, pub Vec<i32>, pub Vec2, pub Vec<i32>);
@@ -31,7 +37,8 @@ pub struct Palette {
     pub lift: Vec3, pub gamma: Vec3, pub gain: Vec3, pub sat: f32, pub expo: f32,
 }
 /// The player's own body as drawn: in full from outside, otherwise only its shadow and reflection.
-pub struct Body { pub bones: [Mat4; crate::pose::BONES], pub model: Mat4, pub gait: Vec4, pub skin: Vec4, pub seen: bool }
+pub struct Body { pub bones: [Mat4; crate::pose::BONES], pub model: Mat4, pub gait: Vec4, pub skin: Vec4, pub wear: Vec4, pub seen: bool, /// Which uploaded mesh it is: 0 the player, then friends by number.
+    pub slot: usize }
 /// Where the picture is taken from.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cam {
@@ -43,7 +50,9 @@ pub enum Cam {
     Studio { at: Vec4, shift: Vec2 },
 }
 pub struct Scene {
-    pub human: Option<Body>,
+    pub humans: Vec<Body>,
+    /// Name tags: friend, place above their head in clip space, distance.
+    pub tags: Vec<(u8, Vec3, f32)>,
     /// Tight shadow box: centre and half size.
     pub focus: Option<(Vec3, f32)>,
     pub main: Batch,
@@ -106,7 +115,7 @@ fn edge_mat(e: &EdgeKey) -> Mat4 {
 fn rot_mat(r: u8) -> Mat4 { ry(-(30.0 + 60.0 * r as f32).to_radians()) }
 
 /// `orbit` is an outside camera for the photo mode: yaw, pitch, distance.
-pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Scene {
+pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate::human::Params)], aspect: f32) -> Scene {
     let orbit = match from { Cam::Orbit(o) => Some(o), Cam::Studio { at, .. } => Some(at.truncate()), _ => None };
     let studio = matches!(from, Cam::Studio { .. });
     let t = w.clock;
@@ -310,42 +319,54 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Sc
             }
             if let Some((y, range, col)) = glow { lights.push(Light { pos: o + p.pos + Vec3::Y * y, range, col }); }
         }
-        for (n, c) in isle.beasts.iter().enumerate() {
+        for (c, dead) in isle.beasts.iter().map(|b| (b, 0.0)).chain(isle.fallen.iter().map(|f| (&f.0, f.1 + 1e-4))) {
             let up = isle.normal(c.pos);
-            let ph = n as f32 * 1.7;
-            let (id, size, stride) = match c.kind {
-                Species::Crab => (Id::Crab, 1.25, 1.6), Species::Cinderback => (Id::Cinderback, 1.2, 1.0), Species::Hopper => (Id::Hopper, 1.0, 1.0), Species::Stiltback => (Id::Stiltback, 1.0, 0.52),
-                Species::Mirehorn => (Id::Mirehorn, 1.0, 0.55), Species::Sailback => (Id::Sailback, 1.15, 0.85), Species::Glowslug => (Id::Glowslug, 1.3, 1.6), Species::Sandmaw => (Id::Sandmaw, 1.15, 1.2), Species::Needlejaw => (Id::Needlejaw, 1.05, 1.0),
+            let ph = c.seed * 6.0;
+            // Model, size, and radians of its gait for each metre walked.
+            let (id, size, turn) = match c.kind {
+                Species::Crab => (Id::Crab, 1.25, 12.0), Species::Cinderback => (Id::Cinderback, 1.2, 8.0), Species::Hopper => (Id::Hopper, 1.0, 1.05), Species::Stiltback => (Id::Stiltback, 1.0, 3.2),
+                Species::Mirehorn => (Id::Mirehorn, 1.0, 4.2), Species::Sailback => (Id::Sailback, 1.15, 5.1), Species::Glowslug => (Id::Glowslug, 1.3, 16.0), Species::Sandmaw => (Id::Sandmaw, 1.15, 11.0), Species::Needlejaw => (Id::Needlejaw, 1.05, 1.5),
             };
+            let size = size * (0.93 + 0.14 * c.seed);
             let at = vec2(o.x + c.pos.x, o.z + c.pos.y);
-            // How it holds itself: crouched before a lunge, stretched in it, reeling when stunned.
-            let (mut sink, mut nose, mut roll, mut long) = (0.0f32, 0.0f32, 0.0f32, 1.0f32);
-            match c.act {
-                Act::Alert(_) => nose = 0.10,
-                Act::Ready(k) => { let f = 1.0 - (k / 0.45).min(1.0); sink = 0.10 * f; nose = if c.kind == Species::Mirehorn { -0.20 * f } else { 0.16 * f }; long = 1.0 - 0.10 * f; }
-                Act::Lunge(_) => { nose = if c.kind == Species::Mirehorn { -0.16 } else { -0.05 }; long = 1.10; }
-                Act::Graze(k) if matches!(c.kind, Species::Mirehorn | Species::Stiltback | Species::Hopper) => nose = -0.05 * (k * 1.3).sin().max(0.0),
-                Act::Buried => sink = 0.80,
-                _ => {}
+            let wet = c.kind == Species::Needlejaw;
+            if wet && at.distance(me_at.xz()) > 40.0 { continue; }
+            // Weight: it sinks back on its haunches, then throws itself forward; a blow rocks it.
+            let (back, hit) = ((-c.strike).max(0.0), c.strike.max(0.0));
+            let heavy = matches!(c.kind, Species::Mirehorn | Species::Stiltback);
+            let jolt = c.flash * c.flash * (t * 26.0).sin() * 0.05 + c.flash * 0.10;
+            let mut sink = 0.07 * back * (1.0 - c.pace / 4.0).max(0.0) + if c.act == Act::Buried { 0.80 } else { 0.0 };
+            let mut nose = if heavy { 0.0 } else { 0.10 * back - 0.08 * hit } + jolt;
+            let mut roll = if c.stun > 0.0 { (t * 7.0 + ph).sin() * 0.12 } else { 0.0 };
+            let long = 1.0 - 0.07 * back + 0.09 * hit;
+            let mut run = if wet { (c.pace / 1.5).min(1.0) + ((c.pace - 1.5) / 4.0).clamp(0.0, 1.0) } else { (c.pace / if c.kind == Species::Glowslug { 0.3 } else { 0.9 }).min(1.0) + ((c.pace - 1.8) / 2.6).clamp(0.0, 1.0) };
+            let mut phase = c.walk * turn;
+            if dead > 0.0 {
+                // It keels over, bounces once, kicks a little and settles; then the ground takes it.
+                let f = (dead / 0.55).min(1.0);
+                let over = f * f + 0.10 * ((dead - 0.55) / 0.30).clamp(0.0, 1.0).mul_add(std::f32::consts::PI, 0.0).sin() * -1.0;
+                let side = if c.seed > 0.5 { 1.0 } else { -1.0 };
+                roll = side * over * if wet { 3.0 } else { 1.45 };
+                run = 0.55 * (1.0 - dead / 1.1).max(0.0);
+                phase += dead * 9.0;
+                nose = 0.0;
+                sink = -0.16 * over * if heavy { 1.6 } else { 0.6 } * (1.0 - smooth(2.2, 3.5, dead)) + smooth(2.2, 3.5, dead) * if heavy { 1.1 } else { 0.7 };
             }
-            if c.stun > 0.0 { roll = (t * 7.0 + ph).sin() * 0.10; nose -= 0.06; }
-            let tint = match isle.biome { Biome::Frostmere | Biome::Shelf => vec3(1.35, 1.42, 1.50), Biome::Howl => vec3(0.55, 0.50, 0.72), Biome::Emberfell => vec3(0.75, 0.70, 0.68), Biome::Sporefen => vec3(0.92, 0.95, 0.86), _ => Vec3::ONE };
+            let tint = match isle.biome { Biome::Frostmere | Biome::Shelf => vec3(1.35, 1.42, 1.50), Biome::Howl => vec3(0.55, 0.50, 0.72), Biome::Emberfell => vec3(0.75, 0.70, 0.68), Biome::Sporefen => vec3(0.92, 0.95, 0.86), _ => Vec3::ONE } * if matches!(c.kind, Species::Glowslug | Species::Needlejaw) { 1.0 } else { 0.90 + 0.2 * (c.seed * 7.0).fract() };
+            let tint = if matches!(c.kind, Species::Glowslug | Species::Needlejaw) { Vec3::ONE } else { tint };
             if c.burn > 0.0 { let p = vec3(at.x, isle.stand(c) + 0.6, at.y); main.add(Id::Ember, Mat4::from_translation(p + vec3((t * 5.0 + ph).sin() * 0.2, 0.3, 0.0)) * ry(t * 6.0) * Mat4::from_scale(Vec3::splat(0.7)), Look { emi: 3.0, ..PLAIN }); lights.push(Light { pos: p, range: 6.0, col: vec3(1.0, 0.4, 0.15) * 5.0 * flick(ph) }); }
             if c.kind == Species::Glowslug { lights.push(Light { pos: vec3(at.x, isle.local(c.pos) + 0.5, at.y), range: 3.5, col: vec3(0.2, 1.0, 0.8) * (0.4 + 1.6 * pal.night) }); }
-            if c.kind == Species::Needlejaw {
-                if at.distance(me_at.xz()) > 40.0 { continue; }
-                let m = t3(at.x, c.y, at.y) * ry(c.yaw) * Mat4::from_rotation_x(nose) * Mat4::from_rotation_z(roll) * Mat4::from_scale(vec3(1.0, 1.0, long) * size);
-                main.add(id, m, Look { anim: 4.0, phase: ph + c.walk * 1.5, flash: c.flash, emi: 1.0, ..PLAIN });
-                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.4, -0.95)), range: 4.0, col: vec3(0.4, 1.0, 0.7) * 1.6 });
-                continue;
-            }
+            let mut yaw = c.yaw;
+            // A crab goes sideways until it means to fight.
+            if c.kind == Species::Crab { yaw += 1.25 * run.min(1.0) * (1.0 - back.max(hit)) * if c.seed > 0.5 { 1.0 } else { -1.0 }; }
             // A hopper's leap has a crouch, a flight and a landing.
-            let hop = if c.kind == Species::Hopper { let f = (c.walk * 1.05).fract(); let air = (4.0 * f * (1.0 - f)) * (c.pace / 1.5).min(1.0); nose += (0.5 - f) * 0.9 * (c.pace / 1.5).min(1.0); air * (0.18 + 0.09 * c.pace.min(4.0)) } else { 0.0 };
+            let hop = if c.kind == Species::Hopper { let (f, a) = (phase.fract(), (c.pace / 1.5).min(1.0)); nose += (0.5 - f) * 0.9 * a; 4.0 * f * (1.0 - f) * a * (0.18 + 0.09 * c.pace.min(4.0)) } else { 0.0 };
             // Tall animals stay upright on slopes.
-            let up = if matches!(c.kind, Species::Stiltback | Species::Mirehorn) { up.lerp(Vec3::Y, 0.75).normalize() } else { up };
-            let amp = (c.pace / if c.kind == Species::Glowslug { 0.3 } else { 1.0 }).clamp(0.0, 1.0) * if matches!(c.act, Act::Lunge(_)) { 1.5 } else { 1.0 };
-            let m = t3(at.x, isle.local(c.pos) + hop - sink * size, at.y) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, up)) * ry(c.yaw) * Mat4::from_rotation_x(nose) * Mat4::from_rotation_z(roll) * Mat4::from_scale(vec3(1.0, 1.0, long) * size);
-            main.add(id, m, Look { anim: 3.0, phase: c.walk * stride + ph, dmg: amp, flash: c.flash, emi: 1.0, tint: if c.kind == Species::Glowslug { Vec3::ONE } else { tint }, ..PLAIN });
+            let up = if heavy { up.lerp(Vec3::Y, 0.75).normalize() } else if wet { Vec3::Y } else { up };
+            let ground = if wet { c.y - dead * 0.35 } else { isle.local(c.pos) + hop - sink * size };
+            let m = t3(at.x, ground, at.y) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, up)) * ry(yaw) * Mat4::from_rotation_x(nose) * Mat4::from_rotation_z(roll) * Mat4::from_scale(vec3(1.0, 1.0, long) * size);
+            if wet { lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.4, -0.95)), range: 4.0, col: vec3(0.4, 1.0, 0.7) * 1.6 * (1.0 - dead / 3.6) }); }
+            main.add(id, m, living(9.0 + (id_of(c.kind) + 1) as f32, phase, run, c.strike, c.head, c.flash, c.seed, tint));
         }
         // Glowmoths over the greener islands.
         let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Observatory | Biome::Stair => 10, _ => 0 };
@@ -460,7 +481,11 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Sc
     for (n, r) in w.rays.iter().enumerate() {
         let q = out(r.pos);
         let m = t3(q.x, q.y + h(q.x, q.z) * 0.6, q.z) * ry(r.yaw + w.course) * Mat4::from_rotation_x(r.pitch) * Mat4::from_rotation_z(r.roll);
-        main.add(Id::Ray, m, Look { anim: 2.0, phase: n as f32 * 2.0, emi: pal.night * 2.5, flash: r.flash, ..PLAIN });
+        // It chews: a pull and a snap, over and over.
+        let chew = (r.pitch / 0.28).clamp(0.0, 1.0);
+        let bite = chew * (0.5 + 0.5 * (t * 7.0 + n as f32).sin()).powi(2);
+        let m = m * t3(0.0, 0.05 * bite, -0.16 * bite) * Mat4::from_rotation_z(0.06 * chew * (t * 3.5).sin());
+        main.add(Id::Ray, m, Look { emi: pal.night * 2.5, ..living(19.0, n as f32 * 2.0, 0.0, bite, 0.0, r.flash, 0.0, Vec3::ONE) });
     }
 
     if let Some((p, yaw, _)) = w.giant {
@@ -533,11 +558,32 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Sc
     let j = crate::human::joints(me);
     let task = if studio { Task { t, ..Default::default() } } else { task(w) };
     let posed = pose(&j, &if studio { Moves::default() } else { w.moves }, &task);
-    let human = Some(Body { bones: posed.bones, model, gait: vec4((t * 1.5).sin(), j.shoulder.x, j.wrist.x, j.wrist.z), skin: vec4(me[crate::human::FRECKLES], me[crate::human::AGE], me[crate::human::HELMET], 0.0), seen: studio || from == Cam::Shoulder || matches!(from, Cam::Orbit(_)) });
+    let mut humans = vec![Body { slot: 0, bones: posed.bones, model, wear: crate::human::wear(me), gait: vec4((t * 1.5).sin(), j.shoulder.x, j.wrist.x, j.wrist.z), skin: vec4(me[crate::human::FRECKLES], me[crate::human::AGE], me[crate::human::HELMET], me[crate::human::EMBLEM]), seen: studio || from == Cam::Shoulder || matches!(from, Cam::Orbit(_)) }];
     if (from == Cam::Shoulder || (matches!(from, Cam::Orbit(_)) && !studio)) && (!w.swimming || task.punch.max(task.back) > 0.1 || task.hold == Hold::Sled) {
-        let (id, tint) = match task.hold { Hold::Tether => (Some(Id::Launcher), tier(w.kit[crate::items::TETHER] - 1)), Hold::Glaive => (Some(Id::Glaive), tier(w.kit[crate::items::GLAIVE])), Hold::Caster => (Some(Id::Caster), tier(w.kit[crate::items::CASTER])), Hold::Lance => (Some(Id::Lance), tier(w.kit[crate::items::LANCE] - 1)), Hold::Cutter => (Some(Id::Cutter), tier(w.kit[crate::items::CUTTER].max(1) - 1)), Hold::Mallet => (Some(Id::Mallet), tier(w.kit[crate::items::MALLET] - 1)), Hold::Sled => (Some(Id::Sled), Vec3::ONE), _ => (None, Vec3::ONE) };
+        let (id, tint) = in_hand(task.hold, &w.kit);
         let at = if task.hold == Hold::Sled { posed.bones[crate::pose::CHEST] * t3(0.0, 1.86, 0.16) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) } else { posed.tool };
         if let Some(id) = id { main.add(id, model * at, Look { tint, ..PLAIN }); }
+    }
+    let mut heads = vec![];
+    if !studio {
+        for m in &w.net.mates {
+            let look = crew.iter().find(|c| c.0 == m.body.who).map_or(&crate::human::DEFAULT, |c| &c.1);
+            let (b, tool, head) = friend(w, m, look, raft, turned, &h);
+            if let Some((id, at, tint)) = tool { main.add(id, at, Look { tint, ..PLAIN }); }
+            // The line of a thrown tether.
+            if matches!(m.body.tether, Tether::Flying | Tether::Reeling) {
+                let (mut to, hand) = (out(m.body.head), b.model.transform_point3(vec3(-0.2, 1.2, 0.5)));
+                to.y += h(to.x, to.z) * if to.y < 0.5 { 1.0 } else { 0.0 };
+                for k in 0..10 {
+                    let at = |k: usize| { let f = k as f32 / 10.0; hand.lerp(to, f) - Vec3::Y * 1.2 * f * (1.0 - f) };
+                    let (p, q) = (at(k), at(k + 1));
+                    main.add(Id::RopeSeg, Mat4::from_scale_rotation_translation(vec3(0.014, 0.014, p.distance(q) * 1.04), Quat::from_rotation_arc(Vec3::NEG_Z, (q - p).normalize_or(Vec3::NEG_Z)), p), PLAIN);
+                }
+                main.add(Id::Magnet, Mat4::from_scale_rotation_translation(Vec3::splat(1.5), Quat::from_rotation_arc(Vec3::NEG_Z, (to - hand).normalize_or(Vec3::NEG_Z)), to), Look { emi: 2.0, ..PLAIN });
+            }
+            heads.push((m.body.who, head));
+            humans.push(b);
+        }
     }
     if studio {
         let c = model.transform_point3(vec3(0.0, 1.6, 0.0));
@@ -553,6 +599,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Sc
     let under = cam.y < h(cam.x, cam.z) - 0.02 && w.isle.as_ref().is_none_or(|i| i.local(cam.xz() + w.place - i.at) < 0.0);
     let world = Mat4::from_rotation_translation(rot, cam);
     let view = world.inverse();
+    let clip = Mat4::perspective_rh(fov, aspect, 0.1, 1000.0) * view;
+    let tags = heads.into_iter().filter_map(|(who, p)| { let c = clip * p.extend(1.0); (c.w > 0.2).then(|| (who, vec3(c.x / c.w, c.y / c.w, 0.0), p.distance(cam))) }).collect();
 
     if from == Cam::Eyes && !w.swimming && !(w.helm && w.tether == Tether::Idle) {
         let sway = vec3((w.bob * 0.5).sin() * 0.008, (w.bob).cos().abs() * -0.010, 0.0);
@@ -665,9 +713,39 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, aspect: f32) -> Sc
     lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
     lights.truncate(8);
         let cover = !w.ashore && !w.swimming && { let (q, r) = hex_at(w.pos.xz()); let l = w.level(); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
-    Scene { human, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
+    Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
 }
 /// What the player's hands are busy with.
+/// The model of what is held, and its tint.
+fn in_hand(hold: Hold, kit: &[u8; crate::items::KIT]) -> (Option<Id>, Vec3) {
+    use crate::items::*;
+    match hold {
+        Hold::Tether => (Some(Id::Launcher), tier(kit[TETHER].max(1) - 1)), Hold::Glaive => (Some(Id::Glaive), tier(kit[GLAIVE])), Hold::Caster => (Some(Id::Caster), tier(kit[CASTER])), Hold::Lance => (Some(Id::Lance), tier(kit[LANCE].max(1) - 1)),
+        Hold::Cutter => (Some(Id::Cutter), tier(kit[CUTTER].max(1) - 1)), Hold::Mallet => (Some(Id::Mallet), tier(kit[MALLET].max(1) - 1)), Hold::Sled => (Some(Id::Sled), Vec3::ONE), _ => (None, Vec3::ONE),
+    }
+}
+/// A friend, standing where they were last seen.
+fn friend(w: &World, m: &coop::Mate, me: &crate::human::Params, raft: Mat4, turned: Mat4, h: impl Fn(f32, f32) -> f32) -> (Body, Option<(Id, Mat4, Vec3)>, Vec3) {
+    let (b, s) = (&m.body, &m.shown);
+    let size = Mat4::from_scale(Vec3::splat(crate::human::stature(me)));
+    let model = if b.swimming {
+        let e = turned.transform_point3(s.pos + Vec3::Y * EYE);
+        t3(e.x, e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y), e.z) * turned * ry(s.yaw + std::f32::consts::PI) * size * t3(0.0, -1.62, 0.0)
+    } else {
+        (if b.ashore { turned * Mat4::from_translation(s.pos + Vec3::Y * DECK_Y) } else { raft * Mat4::from_translation(s.pos) }) * ry(s.yaw + std::f32::consts::PI) * size
+    };
+    let hold = if b.swimming && b.kit[crate::items::SLED] > 0 && s.pos.y < -DECK_Y - 1.35 && b.swing <= 0.0 { Hold::Sled } else if b.helm { Hold::Wheel } else { match (b.tool, b.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, _ => Hold::Mallet } };
+    let back = match hold { Hold::Tether => if let Tether::Charging(c) = b.tether { c } else { 0.0 }, Hold::Lance => b.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
+    let task = Task { hold, punch: (b.swing * std::f32::consts::PI).sin(), back, pitch: if hold == Hold::Wheel { s.pitch * 0.4 } else { s.pitch }, t: w.clock + b.who as f32 * 2.7 };
+    let j = crate::human::joints(me);
+    let posed = pose(&j, &s.moves, &task);
+    let (id, tint) = in_hand(hold, &b.kit);
+    let at = if hold == Hold::Sled { posed.bones[crate::pose::CHEST] * t3(0.0, 1.86, 0.16) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) } else { posed.tool };
+    let tool = id.filter(|_| !b.swimming || task.punch.max(back) > 0.1 || hold == Hold::Sled).map(|id| (id, model * at, tint));
+    use crate::human::{AGE, EMBLEM, FRECKLES, HELMET};
+    let head = (model * posed.bones[crate::pose::HEAD]).transform_point3(vec3(0.0, 2.02, 0.0));
+    (Body { slot: b.who as usize + 1, bones: posed.bones, model, wear: crate::human::wear(me), gait: vec4((task.t * 1.5).sin(), j.shoulder.x, j.wrist.x, j.wrist.z), skin: vec4(me[FRECKLES], me[AGE], me[HELMET], me[EMBLEM]), seen: true }, tool, head)
+}
 fn task(w: &World) -> Task {
     let s = (w.swing * std::f32::consts::PI).sin();
     let hold = if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, _ => Hold::Mallet } };

@@ -1,6 +1,6 @@
 //! The Android side: Java owns the window, this owns the game. The page above the picture sends
 //! calls as a name and a JSON list; drawing happens on the GL thread.
-use crate::{game::Game, human, mesh, render::Renderer, world::Input};
+use crate::{game::Game, human, lan::{Finder, Lan, News}, mesh, render::Renderer, world::Input};
 use serde_json::{json, Value};
 use glow::HasContext;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -29,6 +29,10 @@ struct App {
     /// A context waiting for its renderer, and the plain frames it has shown.
     fresh: Option<glow::Context>,
     shown: u32,
+    /// Friends on the Wi-Fi: the line to them, and the search for open rafts.
+    lan: Option<Lan>,
+    find: Option<Finder>,
+    sent: Instant,
 }
 // GL objects are only touched on the GL thread; the lock keeps the rest apart.
 unsafe impl Send for App {}
@@ -45,7 +49,7 @@ fn with<T>(f: impl FnOnce(&mut App) -> T) -> T {
     let mut g = APP.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(|| App {
         game: Game::bare(1), quality: 1, raw: Input::default(), tap: Input::default(), alive: None, last: Instant::now(), density: 2.0, view: (16, 16),
-        scale: 0.0, times: vec![], hold: 0, body: None, detail: 0, params: human::DEFAULT.to_vec(), stale: false, err: String::new(), fresh: None, shown: 0,
+        scale: 0.0, times: vec![], hold: 0, body: None, detail: 0, params: human::DEFAULT.to_vec(), stale: false, err: String::new(), fresh: None, shown: 0, lan: None, find: None, sent: Instant::now(),
     }))
 }
 /// Sculpts the character off to one side. While a slider moves, bodies in between are skipped.
@@ -91,6 +95,7 @@ impl App {
     fn run(&mut self, name: &str, v: &[Value]) -> String {
         let f = |i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32;
         let b = |i: usize| match v.get(i) { Some(Value::Bool(b)) => *b, Some(Value::Number(n)) => n.as_f64() != Some(0.0), _ => false };
+        let t = |i: usize| v.get(i).and_then(Value::as_str).unwrap_or("");
         let a = self;
         let g = &mut a.game;
         match name {
@@ -101,7 +106,7 @@ impl App {
                 dress(a.params.clone(), a.detail);
             }
             "ready" => return json!(if a.err.is_empty() { json!(g.renderer().is_some()) } else { json!(a.err) }).to_string(),
-            "restart" => { g.restart(v.first().and_then(Value::as_u64).unwrap_or(1) as u32); a.alive = None; a.stale = true; }
+            "restart" => { a.lan = None; g.restart(v.first().and_then(Value::as_u64).unwrap_or(1) as u32); a.alive = None; a.stale = true; }
             "input" => {
                 a.raw = Input { mx: f(0), mz: f(1), jump: b(2), action: b(3), interact: b(4), sprint: b(5) };
                 a.tap.jump |= a.raw.jump;
@@ -137,6 +142,18 @@ impl App {
             "shut_chest" => g.shut_chest(),
             "pack" => return json!(g.pack()).to_string(),
             "book" => return json!(g.book()).to_string(),
+            "lan_host" => {
+                a.find = None;
+                a.lan = None;
+                return match Lan::host(t(0)) { Ok(l) => { g.host(t(0)); let r = json!({ "addr": l.addr }); a.lan = Some(l); r } Err(e) => json!({ "err": e.to_string() }) }.to_string();
+            }
+            "lan_join" => { a.find = None; a.lan = Some(Lan::join(t(0))); g.join(t(1), t(2), v.get(3).and_then(Value::as_u64).unwrap_or(1) as u32); a.stale = true; }
+            "lan_find" => a.find = b(0).then(Finder::new),
+            "lan_list" => return json!(a.find.as_ref().map_or(vec![], Finder::list)).to_string(),
+            "lan_state" => return json!(a.lan.as_ref().map_or("lost", Lan::state)).to_string(),
+            "leave" => { a.lan = None; g.leave(); a.stale = true; }
+            "introduce" => g.introduce(t(0)),
+            "say" => g.say(t(0)),
             "eat" => g.eat(),
             "drink" => g.drink(),
             "hud" => return json!(g.hud()).to_string(),
@@ -185,11 +202,16 @@ pub fn frame() {
     with(|a| {
         a.drain();
         let now = Instant::now();
+        if let Some(l) = &a.lan {
+            for n in l.news() { match n { News::Said(p, m) => a.game.net_in(&p, &m), News::Gone(p) => a.game.net_gone(&p) } }
+            let since = now.duration_since(a.sent).as_secs_f32();
+            if since >= 0.09 { l.send(&a.game.net_out(since)); a.sent = now; }
+        }
         let dt = now.duration_since(a.last).as_secs_f32();
         a.last = now;
         if a.game.renderer().is_none() || !a.err.is_empty() { return; }
         if std::mem::take(&mut a.stale) { if let Some(r) = a.game.renderer() { r.forget(); } }
-        if let Some(m) = a.body.take() { if let Some(r) = a.game.renderer() { r.set_human(&m); } }
+        if let Some(m) = a.body.take() { if let Some(r) = a.game.renderer() { r.set_human(0, &m); } }
         if a.alive.is_some_and(|t| now.duration_since(t) < Duration::from_millis(300)) {
             // A press shorter than a frame still counts once.
             let (r, t) = (&a.raw, &a.tap);

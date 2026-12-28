@@ -4,11 +4,13 @@ A first-person ocean survival game in Rust, drawn with WebGL2. The simulation, m
 
 ## Playing
 
-- New game opens the character screen: diving suit colours (canvas, metal, trim) and body. The helmet stays on and its glass is mirrored, so no face is shown. It is saved in the browser and can be changed from the menu.
+- New game opens the character screen: your name, diving suit (colours, patterns, gloves, badge), helmet (shape, metal, window glass, crest), gear (tanks, cape, scarf) and body. The helmet stays on and its glass is mirrored, so no face is shown. It is saved in the browser and can be changed from the menu.
+- Playing together: up to four aboard one raft. On claude.ai one player opens the raft and the others type its five-letter code. In the Android app everybody must be on the same Wi-Fi. The two do not mix. The raft lives with whoever opened it; what a friend carried waits there for their return.
+- Signed in on claude.ai, your name, character and saves are kept in your account; elsewhere they stay on the device.
 - Steering: a wheel, sails and an ember engine move the raft through an endless seeded sea. Wind, wake, running aground and whirlpools all act on it.
 - Sea chart (M): known places, wind, course line. Choose a place to put it on the compass.
 - Five old places (sunken city, drift ice, bone bank, lagoon, ship graveyard), each with a beacon that gives a lasting gift. The Tollkeeper trades pearls. All five beacons open the way into the Howl, the storm where the story ends.
-- Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Hunters show when they are about to strike.
+- Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Each walks, feeds, strikes and falls in its own way. Hunters draw back before they strike, and sailbacks circle while one of them comes in.
 - Five kinds of sea bed: kelp forest, glow garden, ship graveyard, black chimneys and sunken court, and the Blue Hole, a shaft 30 m deep that needs a deep collar. Air vents and old diving bells refill the air bar. Vaults open to the cutter.
 - Pack and crates (I): 16 to 32 slots, 26 kinds of thing. Building and making use what is in the crates while you are aboard.
 - Making (J, or use a workbench, kiln or galley): 32 recipes for materials, tools, weapons, gear and food.
@@ -31,13 +33,16 @@ Serve `dist` over HTTP (`python3 -m http.server -d dist`) so saves persist. Open
     rustup target add aarch64-linux-android armv7-linux-androideabi
     NDK=... BT=.../build-tools/36.0.0 PLATFORM=.../platforms/android-34 KEY=my.keystore KEY_PASS=... ./android/build.sh   # dist/tidelantern.apk
 
-Rules and renderer are the same Rust code, compiled for the phone's processor and drawing with OpenGL ES 3. The menus and gauges are `web/index.html` in a see-through WebView on top, with `android/shim.js` in place of the wasm module. Android 8 or later, no permissions. Keep the keystore: updates must be signed with the same one.
+Rules and renderer are the same Rust code, compiled for the phone's processor and drawing with OpenGL ES 3. The menus and gauges are `web/index.html` in a see-through WebView on top, with `android/shim.js` in place of the wasm module. Android 8 or later. The network permissions are only used to play with friends on the same Wi-Fi (`src/lan.rs`: TCP and UDP port 47815). Keep the keystore: updates must be signed with the same one.
 
 ## Layout
 
 | File | What it does |
 | --- | --- |
 | `src/world.rs` | Rules: raft, building, tether, veilrays, swimming, weather, survival, goals, saving |
+| `src/coop.rs` | Friends aboard: what the owner of the raft and each guest tell each other |
+| `src/lan.rs` | The same messages over Wi-Fi, for the app |
+| `src/shaders/beasts.glsl` | Joints and movement of every animal |
 | `src/items.rs`, `src/keep.rs` | Things, bags and recipes; crates, making, machines, weapons |
 | `src/beasts.rs` | How animals live, hunt and flee |
 | `src/pose.rs` | The character's skeleton: strides, swimming, holding things |
@@ -47,7 +52,7 @@ Rules and renderer are the same Rust code, compiled for the phone's processor an
 | `src/island.rs` | Procedural islands: height field, biomes, sea beds, plants, ruins, animals |
 | `src/mesh.rs` | Mesh builder, raft pieces, props |
 | `src/nature.rs` | Animals sculpted as distance fields, fur shells, trees grown branch by branch, rock |
-| `src/human.rs` | The character: 30 settings to a sculpted body, face, hair strands and diving suit |
+| `src/human.rs` | The character: 40 settings to a sculpted body, face, hair strands and diving suit |
 | `src/scene.rs` | World to instances, lights, time-of-day palette and grade |
 | `src/render.rs` | Render passes |
 | `src/shaders/` | GLSL |

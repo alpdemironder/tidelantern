@@ -39,11 +39,31 @@ pub struct Beast {
     /// Speed now, eased, for the gait.
     pub pace: f32,
     bitten: bool,
+    /// How it holds itself, eased for the eye: the head from watchful (-1) to grazing (1), and the strike from drawn back (-1) to landed (1).
+    pub head: f32, pub strike: f32,
+    /// Its own number, so that no two move in step.
+    pub seed: f32,
 }
 impl Beast {
     pub fn new(kind: Species, pos: Vec2, y: f32) -> Beast {
         let act = if kind == Sandmaw { Act::Buried } else { Act::Graze(1.0) };
-        Beast { kind, pos, yaw: pos.x * 3.0, hp: kind.stats().0, flash: 0.0, goal: pos, walk: 0.0, act, stun: 0.0, burn: 0.0, push: Vec2::ZERO, y, pace: 0.0, bitten: false }
+        Beast { kind, pos, yaw: pos.x * 3.0, hp: kind.stats().0, flash: 0.0, goal: pos, walk: 0.0, act, stun: 0.0, burn: 0.0, push: Vec2::ZERO, y, pace: 0.0, bitten: false, head: 0.0, strike: 0.0, seed: (pos.x * 7.31 + pos.y * 3.77).rem_euclid(1.0) }
+    }
+    /// Steps get longer as it speeds up.
+    pub fn stride(&self, len: f32) -> f32 { len / (1.0 + 0.35 * (self.pace - 1.0).max(0.0)) }
+    pub fn pose(&mut self, dt: f32) {
+        let charges = self.kind.temper() == Temper::Charges;
+        let head = match self.act { Act::Graze(t) if t > 0.7 && !matches!(self.kind, Crab | Needlejaw) => if ((t + self.seed * 5.0) * 0.6).sin() > -0.4 { 1.0 } else { 0.0 }, Act::Alert(_) | Act::Chase if !charges => -1.0, _ => 0.0 };
+        let strike = match self.act {
+            Act::Ready(_) => -1.0,
+            Act::Lunge(_) if charges && !self.bitten => -0.85,
+            Act::Lunge(_) => 1.0,
+            _ => 0.0,
+        };
+        let ease = |rate: f32| 1.0 - (-dt * rate).exp();
+        self.head += (head - self.head) * ease(if head < 0.0 { 9.0 } else { 3.0 });
+        // Slow to draw back, quick to strike.
+        self.strike += (strike - self.strike) * ease(if strike > 0.5 { 26.0 } else if strike < 0.0 { 8.0 } else { 6.0 });
     }
     /// Somebody hit it, or one of its own.
     pub fn struck(&mut self) {
@@ -57,21 +77,27 @@ impl Beast {
         };
     }
 }
+/// Somebody it might hunt, in island space; `h` is how high their feet are above the sea.
+pub struct Prey { pub who: u8, pub at: Vec2, pub h: f32, pub ashore: bool, pub swims: bool }
 impl Island {
     /// How high an animal stands above the sea.
     pub fn stand(&self, b: &Beast) -> f32 { if b.kind == Needlejaw { b.y } else { self.local(b.pos) } }
-    /// Moves everything alive. `l` is the player in island space, `h` how high their feet are above the sea. Returns the bites they took.
-    pub fn step_beasts(&mut self, dt: f32, l: Vec2, h: f32, ashore: bool, swims: bool, night: bool, rng: &mut Rng) -> Vec<f32> {
+    /// Moves everything alive. Each minds whoever is nearest within its own element. Returns who was bitten, and how hard.
+    pub fn step_beasts(&mut self, dt: f32, prey: &[Prey], night: bool, rng: &mut Rng) -> Vec<(u8, f32)> {
         let mut bites = vec![];
         let mut all = std::mem::take(&mut self.beasts);
         // A pack wakes together.
         let called: Vec<Vec2> = all.iter().filter(|b| b.kind == Sailback && matches!(b.act, Act::Chase | Act::Ready(_) | Act::Lunge(_))).map(|b| b.pos).collect();
+        // Only one of a pack comes in at a time; the rest circle.
+        let busy = all.iter().filter(|b| b.kind == Sailback && matches!(b.act, Act::Ready(_) | Act::Lunge(_))).count();
         for b in &mut all {
             b.flash = (b.flash - dt * 3.0).max(0.0);
             let (_, day, dark, fast, bite) = b.kind.stats();
             let temper = b.kind.temper();
-            let to = l - b.pos;
             let wet = temper == Temper::Swims;
+            let Some(p) = prey.iter().min_by(|x, y| { let far = |p: &Prey| p.at.distance(b.pos) + if if wet { p.swims } else { p.ashore } { 0.0 } else { 900.0 }; far(x).total_cmp(&far(y)) }) else { continue };
+            let (l, h, ashore, swims) = (p.at, p.h, p.ashore, p.swims);
+            let to = l - b.pos;
             let d = if wet { vec3(to.x, h + 0.9 - b.y, to.y).length() } else { to.length() };
             let there = if wet { swims } else { ashore };
             let sees = there && d < if night { dark } else { day };
@@ -94,11 +120,11 @@ impl Island {
                     }
                     Act::Alert(t) => tick(t, Act::Chase, Act::Alert),
                     Act::Chase if gone => if b.kind == Sandmaw { Act::Buried } else { Act::Graze(1.0) },
-                    Act::Chase => if d < near { Act::Ready(if b.kind == Cinderback { 0.7 } else { 0.42 }) } else { Act::Chase },
+                    Act::Chase => if d < near && !(b.kind == Sailback && busy > 0) { Act::Ready(if b.kind == Cinderback { 0.7 } else { 0.42 }) } else { Act::Chase },
                     // It leans back first: that is the moment to step aside.
                     Act::Ready(t) => if t - dt > 0.0 { Act::Ready(t - dt) } else { b.bitten = false; b.goal = b.pos + to.normalize_or_zero() * if temper == Temper::Charges { 13.0 } else { 3.0 }; Act::Lunge(if temper == Temper::Charges { 1.4 } else { 0.34 }) },
                     Act::Lunge(t) => {
-                        if !b.bitten && there && d < 0.85 + b.kind.girth() { b.bitten = true; bites.push(bite); }
+                        if !b.bitten && there && d < 0.85 + b.kind.girth() { b.bitten = true; bites.push((p.who, bite)); }
                         tick(t, Act::Rest(if temper == Temper::Charges { 1.6 } else { 0.9 }), Act::Lunge)
                     }
                     Act::Rest(t) => tick(t, if temper == Temper::Charges && !gone { Act::Ready(0.8) } else if gone { Act::Graze(1.0) } else { Act::Chase }, Act::Rest),
@@ -107,13 +133,18 @@ impl Island {
             }
             let (goal, speed) = match b.act {
                 Act::Roam => (b.goal, if wet { 1.2 } else { 0.75 }),
+                Act::Chase if b.kind == Sailback && busy > 0 && d < 5.5 => (l - to.normalize_or(Vec2::X).rotate(Vec2::from_angle(if b.seed > 0.5 { 0.7 } else { -0.7 })) * 3.4, fast * 0.8),
                 Act::Chase => (l, fast),
                 Act::Lunge(_) => (b.goal, if temper == Temper::Charges { 8.0 } else { 6.5 }),
                 Act::Flee(_) => (b.pos - to.normalize_or(Vec2::X) * 4.0 + vec2(-to.y, to.x).normalize_or_zero() * (b.pos.x * 7.0).sin() * 1.5, fast.max(1.0) * 1.15),
+                // Quick ones spring back out of reach.
+                Act::Rest(t) if b.kind == Sailback && t > 0.35 => (b.pos - to, 2.6),
                 Act::Rest(_) if wet => (b.pos - to, 2.0),
                 Act::Alert(_) | Act::Ready(_) | Act::Rest(_) => (l, 0.0),
                 _ => (b.goal, 0.0),
             };
+            // A charging bull still bends its path a little.
+            if let Act::Lunge(t) = b.act { if temper == Temper::Charges && t > 0.7 && !b.bitten { let far = b.goal - b.pos; let turn = far.angle_to(to).clamp(-0.55 * dt, 0.55 * dt); if turn.is_finite() { b.goal = b.pos + far.rotate(Vec2::from_angle(turn)); } } }
             let v = goal - b.pos;
             let still = b.stun > 0.0 || matches!(b.act, Act::Buried);
             let speed = if still { 0.0 } else { speed };
@@ -123,7 +154,7 @@ impl Island {
             let step = (v.normalize_or_zero() * b.pace.min(v.length() / dt.max(1e-3)) + b.push) * dt;
             let to = b.pos + step;
             let ok = if wet { self.local(to) < b.y - 0.5 && to.length() < 57.0 } else { let (a, z) = (self.local(to), self.local(b.pos)); a > 0.35 && (a - z).abs() < step.length() * 1.2 + 0.004 };
-            if ok { b.walk += step.length(); b.pos = to; } else if matches!(b.act, Act::Roam) { b.act = Act::Graze(0.6); } else if matches!(b.act, Act::Lunge(_)) { b.act = Act::Rest(1.0); }
+            if ok { b.walk += b.stride(step.length()); b.pos = to; } else if matches!(b.act, Act::Roam) { b.act = Act::Graze(0.6); } else if matches!(b.act, Act::Lunge(_)) { b.act = Act::Rest(1.0); }
             if wet {
                 let want = match b.act { Act::Chase | Act::Lunge(_) => h + 0.8, _ => -3.6 + (b.pos.x * 0.9).sin() };
                 let floor = self.local(b.pos) + 0.7;
