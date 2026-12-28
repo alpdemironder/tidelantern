@@ -74,7 +74,7 @@ pub struct Folk { pub who: u8, pub pos: Vec3, pub ashore: bool, pub swims: bool,
 /// A thing done from a menu. A guest's are sent to the host.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark }
+pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn }
 
 #[derive(Default)]
 pub struct Net {
@@ -277,6 +277,7 @@ impl World {
             Act::Drink => self.drink(),
             Act::Trade => self.trade(n[0]),
             Act::Mark => self.set_mark((a[0], a[1])),
+            Act::Turn => self.turn_placed(a[0] != 0),
         }
     }
     /// Says something to everybody aboard.
@@ -305,7 +306,7 @@ impl World {
     pub fn visit(name: &str, look: &str, uid: &str, token: u32) -> World {
         let mut w = World::new(1);
         w.fixed = false;
-        w.isle = None;
+        w.drop_isle();
         w.salvage.clear();
         w.stacks.clear();
         w.events.clear();
@@ -436,7 +437,7 @@ impl World {
             b.tool = if pick[0] == 3 && b.kit[CUTTER] == 0 { 0 } else { pick[0].min(3) as usize };
             b.arm = match pick[1] as usize { GLAIVES if b.kit[GLAIVE] > 0 => GLAIVES, CASTERS if b.kit[CASTER] > 0 => CASTERS, _ => LANCES };
             b.piece = (pick[2] as usize).min(PIECES.len() - 1);
-            b.turn = pick[3] % 6;
+            b.turn = pick[3] % 12;
             b.glaze = pick[4] % GLAZES as u8;
             b.fold = if matches!(pick[5], 2 | 3 | 6) { pick[5] } else { 1 };
             m.input = Input { mx: if mx.abs() < 0.02 { 0.0 } else { mx }, mz: if mz.abs() < 0.02 { 0.0 } else { mz }, jump, action: held, interact: false, sprint };
@@ -463,7 +464,10 @@ impl World {
     fn slow(&self) -> String {
         let mut s = self.record();
         (s.pack, s.kit, s.vitals, s.time, s.place, s.course, s.crew, s.isles) = (Bag::default(), vec![], [0.0; 3], 0.0, [0.0; 2], 0.0, vec![], 0);
-        for (_, t) in &mut s.tiles { t.hp = t.hp.ceil(); t.grow = (t.grow * 20.0).floor() / 20.0; }
+        // Only the camp in sight matters to them.
+        s.camps.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
+        for (_, c) in &mut s.camps { c.seen = 0.0; }
+        for (_, t) in s.tiles.iter_mut().chain(s.camps.iter_mut().flat_map(|c| &mut c.1.tiles)) { t.hp = t.hp.ceil(); t.grow = (t.grow * 20.0).floor() / 20.0; }
         let crew: Vec<Value> = std::iter::once(json!([0, 0, self.net.name, self.net.look, null, self.kit, 0, 0]))
             .chain(self.net.mates.iter().map(|m| json!([m.body.who, m.token, m.name, m.look, m.body.pack, m.body.kit, m.body.gear, m.ack]))).collect();
         json!({ "save": s, "open": self.open.iter().collect::<Vec<_>>(), "crew": crew, "fixed": self.fixed }).to_string()
@@ -479,6 +483,7 @@ impl World {
         p.u(self.storm, 1.0);
         p.u(self.flash, 1.0);
         p.u(self.flow, 1.0);
+        p.u(self.flow_land, 1.0);
         p.flags(&[self.anchored, self.giant.is_some(), self.isle.is_some()]);
         if let Some((at, yaw, _)) = self.giant { p.v(at); p.a(yaw); }
         // Everybody aboard, the host first.
@@ -583,7 +588,7 @@ impl World {
         match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 1 { self.hear_host(&v) }, Role::Solo => {} }
     }
 }
-const ACTS: [Act; 14] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark];
+const ACTS: [Act; 15] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn];
 const SPECIES: [Species; 9] = [Species::Crab, Species::Cinderback, Species::Hopper, Species::Stiltback, Species::Mirehorn, Species::Sailback, Species::Glowslug, Species::Sandmaw, Species::Needlejaw];
 
 // ---- a guest --------------------------------------------------------------------
@@ -706,13 +711,22 @@ impl World {
         self.net.ready = true;
     }
     fn adopt(&mut self, s: Save, settled: bool) {
-        if self.seed != s.seed.max(1) { self.isle = None; }
+        if self.seed != s.seed.max(1) { self.drop_isle(); }
         self.seed = s.seed.max(1);
-        let mut tiles: BTreeMap<Key, Tile> = s.tiles.into_iter().take(2000).collect();
+        let mut tiles: BTreeMap<Key, Tile> = s.tiles.into_iter().filter(|(k, _)| k.2 < LAND).take(2000).collect();
+        self.edges = s.edges.into_iter().filter(|(k, _)| k.2 < LAND).collect();
+        self.glazes = s.glazes.into_iter().collect();
+        self.camps = s.camps.into_iter().map(|(c, k)| (c, k.sound())).collect();
+        self.camp = None;
+        if let Some(c) = self.isle.as_ref().and_then(|i| self.camps.remove(&i.cell)) {
+            self.camp = Some(c.ground);
+            tiles.extend(c.tiles);
+            self.edges.extend(c.edges);
+            self.glazes.extend(c.glazes);
+        }
         for (k, t) in &mut tiles { if t.item.slots() == 0 { t.bag = None; } if let Some(b) = &mut t.bag { b.0.retain(|x| (x.0 as usize) < THINGS); b.0.truncate(64); if !settled { if let Some(mine) = self.tiles.get(k).and_then(|m| m.bag.clone()) { *b = mine; } } } }
         self.tiles = tiles;
-        self.edges = s.edges.into_iter().collect();
-        self.glazes = s.glazes.into_iter().collect();
+        self.settle();
         self.rev += 1;
         (self.heart, self.quest, self.repelled, self.patterns) = (s.heart, s.quest, s.repelled, s.patterns);
         (self.pearls, self.extras, self.mark, self.crowned) = (s.pearls, s.extras, s.mark, s.crowned);
@@ -738,6 +752,7 @@ impl World {
         self.storm = e.u(1.0);
         self.flash = self.flash.max(e.u(1.0));
         self.flow = e.u(1.0);
+        self.flow_land = e.u(1.0);
         let [anchored, giant, isle, ..] = e.flags();
         self.anchored = anchored;
         self.giant = giant.then(|| (e.v(), e.a(), 10.0));
@@ -916,6 +931,40 @@ mod tests {
         let Out::Things(_, made) = RECIPES[n].out else { unreachable!() };
         assert_eq!(p.body(0).pack.has(Thing::Cord), had + made);
         assert_eq!(p.guests[0].pack.has(Thing::Cord), had + made);
+    }
+    #[test]
+    fn a_guest_builds_on_land_and_turns_what_stands_there() {
+        let mut p = Party::new(2);
+        let mut land = crate::world::camp::tests::settler(Biome::Highmeadow);
+        // The same shore for everybody, with a fresh pack.
+        land.host("Ada", "");
+        let at = land.pos;
+        p.host = land;
+        p.guests = (0..2).map(|k| World::visit(&format!("Guest {k}"), "abc", &format!("id{k}"), 100 + k as u32)).collect();
+        p.run(2.0, &still(), &[]);
+        assert!(p.guests.iter().all(|g| g.joined().0));
+        assert_eq!(p.guests[0].isle.as_ref().unwrap().biome, Biome::Highmeadow);
+        let k = p.host.net.mates.iter().position(|m| m.token == 100).unwrap();
+        p.host.net.mates[k].body.pack.0.extend((0..THINGS).map(|t| (t as u8, 20)));
+        p.host.net.dirty = true;
+        let g = &mut p.guests[0];
+        (g.pos, g.ashore, g.grounded) = (at, true, true);
+        (g.tool, g.piece, g.pitch, g.yaw) = (2, 0, -0.8, 0.0);
+        p.run(0.6, &still(), &[]);
+        let count = |w: &World| w.tiles.keys().filter(|k| k.2 >= LAND).count();
+        p.run(0.05, &still(), &[Input { action: true, ..still() }]);
+        p.run(1.5, &still(), &[]);
+        assert_eq!((count(&p.host), count(&p.guests[0]), count(&p.guests[1])), (1, 1, 1));
+        assert_eq!(p.host.camp, p.guests[1].camp);
+        assert_eq!(p.host.isle.as_ref().unwrap().h, p.guests[1].isle.as_ref().unwrap().h, "the same ground");
+        let k = *p.host.tiles.keys().find(|k| k.2 >= LAND).unwrap();
+        p.host.tiles.get_mut(&k).unwrap().item = Item::Bed;
+        p.host.net.dirty = true;
+        p.run(1.5, &still(), &[]);
+        assert!(p.guests[0].turnable().is_some());
+        p.guests[0].act(Act::Turn, [0; 5]);
+        p.run(1.5, &still(), &[]);
+        assert_eq!((p.host.tiles[&k].rot, p.guests[1].tiles[&k].rot), (rot_from(1), rot_from(1)));
     }
     #[test]
     fn a_guest_steers_and_everyone_moves() {

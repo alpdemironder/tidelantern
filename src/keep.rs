@@ -5,27 +5,27 @@ use super::*;
 const DART_SPEED: f32 = 34.0;
 impl World {
     // ---- pack and crates ------------------------------------------------------
-    pub fn aboard(&self) -> bool { !self.ashore && !self.swimming }
-    /// Everything at hand: the pack, and the crates while aboard.
+    pub fn aboard(&self) -> bool { !self.swimming && !self.on_land() }
+    /// Everything at hand: the pack, and the crates aboard or in the camp, wherever the keeper is.
     pub fn stock(&self) -> Cost {
         let mut c = FREE;
         self.pack.count(&mut c);
-        if self.aboard() { for t in self.tiles.values() { if let Some(b) = &t.bag { b.count(&mut c); } } }
+        if !self.swimming { let land = self.on_land(); for (_, t) in self.tiles.iter().filter(|(k, _)| (k.2 >= LAND) == land) { if let Some(b) = &t.bag { b.count(&mut c); } } }
         c
     }
     pub fn count_of(&self, t: Thing) -> i32 { self.stock()[t as usize] }
-    /// Into the pack, then the crates when aboard. What fits nowhere is lost.
+    /// Into the pack, then the crates at hand. What fits nowhere is lost.
     pub fn give(&mut self, t: Thing, n: i32) { self.give_id(t as u8, n); }
     fn give_id(&mut self, t: u8, n: i32) -> i32 {
         let mut left = self.pack.add(t, n);
-        if left > 0 && self.aboard() { left = self.to_crates(t, left); }
+        if left > 0 && !self.swimming { left = self.to_crates(self.on_land(), t, left); }
         if left > 0 && self.full_told <= 0.0 { self.full_told = 6.0; self.event("deny", format!("No room for {left} {}", ABOUT[t as usize].0)); }
         left
     }
     pub(super) fn give_all(&mut self, c: &Cost) { for (t, n) in c.iter().enumerate() { if *n > 0 { self.give_id(t as u8, *n); } } }
-    pub(super) fn to_crates(&mut self, t: u8, mut n: i32) -> i32 {
+    pub(super) fn to_crates(&mut self, land: bool, t: u8, mut n: i32) -> i32 {
         // Crates that already hold some come first.
-        for first in [true, false] { for tile in self.tiles.values_mut() { if let Some(b) = &mut tile.bag { if n > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) == first { n = b.add(t, n); } } } }
+        for first in [true, false] { for (_, tile) in self.tiles.iter_mut().filter(|(k, _)| (k.2 >= LAND) == land) { if let Some(b) = &mut tile.bag { if n > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) == first { n = b.add(t, n); } } } }
         n
     }
     fn bag(&mut self, side: usize) -> Option<&mut Bag> { if side == 0 { Some(&mut self.pack) } else { self.tiles.get_mut(&self.chest?)?.bag.as_mut() } }
@@ -54,14 +54,15 @@ impl World {
     }
     /// Puts away everything the open crate already holds some of. With no crate open, every crate is tried.
     pub fn stow(&mut self) {
-        if !self.aboard() { self.event("deny", "Your crates are on the raft"); return; }
+        let land = self.on_land();
+        if self.swimming || !self.tiles.iter().any(|(k, t)| (k.2 >= LAND) == land && t.bag.is_some()) { self.event("deny", "No crate within reach"); return; }
         let one = self.chest;
         let mut moved = 0;
         for k in 0..self.pack.0.len() {
             let (t, n) = self.pack.0[k];
             if n == 0 || matches!(t, 16..=25) { continue; }
             let mut left = n;
-            for (key, tile) in self.tiles.iter_mut() { if one.is_some_and(|o| o != *key) { continue; } if let Some(b) = &mut tile.bag { if left > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) { left = b.add(t, left); } } }
+            for (key, tile) in self.tiles.iter_mut() { if one.is_some_and(|o| o != *key) || (key.2 >= LAND) != land { continue; } if let Some(b) = &mut tile.bag { if left > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) { left = b.add(t, left); } } }
             self.pack.0[k].1 = left;
             moved += n - left;
         }
@@ -87,18 +88,18 @@ impl World {
     }
 
     // ---- making ----------------------------------------------------------------
-    /// Bits of the stations within reach: 1 bench, 2 kiln, 4 galley.
+    /// Bits of the stations within reach: 1 bench, 2 kiln, 4 galley, 8 a fire to grill over.
     pub fn near_stations(&self) -> u8 {
-        if !self.aboard() { return 0; }
-        let (l, me) = (self.level(), self.pos.xz());
-        self.tiles.iter().filter(|(k, _)| k.2 == l && center(k.0, k.1).distance(me) < 4.4).fold(0, |b, (_, t)| b | match t.item.station() { Some(At::Bench) => 1, Some(At::Kiln) => 2, Some(At::Galley) => 4, _ => 0 })
+        if self.swimming { return 0; }
+        let me = self.pos.xz();
+        self.tiles.iter().filter(|(k, _)| self.beside(k.2) && self.spot(k.0, k.1, k.2).distance(me) < 4.4).fold(0, |b, (_, t)| b | match t.item.station() { Some(At::Bench) => 1, Some(At::Kiln) => 2, Some(At::Galley) => 4, _ => if t.item == Item::Campfire { 8 } else { 0 } })
     }
     /// Why a recipe cannot be made now, or an empty string.
     pub fn cannot(&self, n: usize) -> &'static str {
         let Some(r) = RECIPES.get(n) else { return "Unknown" };
         let near = self.near_stations();
         if let Out::Kit(k, t) = r.out { if self.kit[k] >= t { return "Owned"; } if self.kit[k] + 1 < t { return "Make the simpler one first"; } }
-        match r.at { At::Bench if near & 1 == 0 => return "Stand by a workbench", At::Kiln if near & 2 == 0 => return "Stand by a kiln", At::Galley if near & 4 == 0 => return "Stand by a galley", _ => {} }
+        match r.at { At::Bench if near & 1 == 0 => return "Stand by a workbench", At::Kiln if near & 2 == 0 => return "Stand by a kiln", At::Galley if near & 4 == 0 && !(near & 8 != 0 && matches!(r.out, Out::Things(Thing::Grilled, _))) => return "Stand by a galley", _ => {} }
         if !self.afford(&r.cost) { return "Not enough material"; }
         ""
     }
@@ -120,17 +121,17 @@ impl World {
 
     // ---- machines ----------------------------------------------------------------
     /// Power made and power wanted.
-    pub fn power(&self) -> (f32, f32) {
+    pub fn power(&self, land: bool) -> (f32, f32) {
         let gust = 1.0 + 0.5 * self.storm;
-        self.tiles.values().map(|t| t.item.power()).fold((0.0, 0.0), |a, p| if p > 0.0 { (a.0 + p * gust, a.1) } else { (a.0, a.1 - p) })
+        self.tiles.iter().filter(|(k, _)| (k.2 >= LAND) == land).map(|(_, t)| t.item.power()).fold((0.0, 0.0), |a, p| if p > 0.0 { (a.0 + p * gust, a.1) } else { (a.0, a.1 - p) })
     }
     pub(super) fn step_machines(&mut self, dt: f32) {
         self.full_told -= dt;
-        let (made, want) = self.power();
-        self.flow = if want > 0.0 { (made / want).min(1.0) } else { 1.0 };
-        let flow = self.flow;
+        let flows = [false, true].map(|land| { let (made, want) = self.power(land); if want > 0.0 { (made / want).min(1.0) } else { 1.0 } });
+        [self.flow, self.flow_land] = flows;
         let mut hauls = vec![];
         for (k, t) in self.tiles.iter_mut() {
+            let flow = flows[(k.2 >= LAND) as usize];
             match t.item {
                 Item::Condenser => t.grow = (t.grow + dt / 9.0 * flow).min(8.0),
                 Item::Hothouse => t.grow = (t.grow + dt / 34.0 * flow).min(6.0),
@@ -140,15 +141,15 @@ impl World {
             }
         }
         for k in hauls {
-            if !self.tiles.values().any(|t| t.bag.is_some()) { continue; }
+            if !self.tiles.iter().any(|(k, t)| k.2 < LAND && t.bag.is_some()) { continue; }
             let (t, n) = match self.rng.f() { r if r < 0.26 => (Thing::Copper, 2), r if r < 0.48 => (Thing::Shell, 2), r if r < 0.66 => (Thing::Slate, 1), r if r < 0.84 => (Thing::Glass, 1), r if r < 0.94 => (Thing::Kelp, 2), _ => (Thing::Ember, 1) };
-            if self.to_crates(t as u8, n) < n { self.tiles.get_mut(&k).unwrap().grow = 0.0; }
+            if self.to_crates(false, t as u8, n) < n { self.tiles.get_mut(&k).unwrap().grow = 0.0; }
         }
         self.watch_chest();
     }
     pub(super) fn watch_chest(&mut self) {
         if let Some(k) = self.chest {
-            if !self.aboard() || center(k.0, k.1).distance(self.pos.xz()) > 3.6 || !self.tiles.get(&k).is_some_and(|t| t.bag.is_some()) { self.chest = None; }
+            if !self.at_hand(k.2) || self.spot(k.0, k.1, k.2).distance(self.pos.xz()) > 3.6 || !self.tiles.get(&k).is_some_and(|t| t.bag.is_some()) { self.chest = None; }
         }
     }
 

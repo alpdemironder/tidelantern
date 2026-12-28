@@ -12,11 +12,13 @@ A first-person ocean survival game in Rust, drawn with WebGL2. The simulation, m
 - Five old places (sunken city, drift ice, bone bank, lagoon, ship graveyard), each with a beacon that gives a lasting gift. The Tollkeeper trades pearls. All five beacons open the way into the Howl, the storm where the story ends.
 - Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Each walks, feeds, strikes and falls in its own way. Hunters draw back before they strike, and sailbacks circle while one of them comes in.
 - Five kinds of sea bed: kelp forest, glow garden, ship graveyard, black chimneys and sunken court, and the Blue Hole, a shaft 30 m deep that needs a deep collar. Air vents and old diving bells refill the air bar. Vaults open to the cutter.
-- Pack and crates (I): 16 to 32 slots, 26 kinds of thing. Building and making use what is in the crates while you are aboard.
+- Three kinds of great island, four times the area of the others, with level ground for a camp: the High Meadow, the Red Mesa and the Long Crescent. One is on the chart from the start.
+- Pack and crates (I): 16 to 32 slots, 26 kinds of thing. Building and making use what is in the crates of the raft or the camp you stand in.
 - Making (J, or use a workbench, kiln or galley): 32 recipes for materials, tools, weapons, gear and food.
 - Weapons (2, again to change): lance with a wound-up lunge, glaive that sweeps, caster with three kinds of dart. Tools and weapons have better versions.
 - Machines run on windmills: condenser, hothouse, dredge, arc lamp.
-- Building: 45 entries in nine groups. Hold to keep building, T mirrors 2, 3 or 6 ways round the raft, C picks a colour, V copies the piece in view, Z undoes, R rotates.
+- Building: 60 entries in nine groups. R turns the piece in hand, or the one in view if it already stands, in twelve steps; Shift+R turns it back. Walls and ramps go round the six sides of a hex. Hold to keep building, T mirrors 2, 3 or 6 ways, C picks a colour, V copies the piece in view, Z undoes.
+- Camps: any piece except the sailing gear can be built on land. Decks dig into a slope or stand on posts. Crates, stations and power in a camp work on their own, crops keep growing while you are away, and firelight keeps animals off.
 - G anchors, X shows your character, H opens the help page.
 
 ## Build
@@ -40,6 +42,7 @@ Rules and renderer are the same Rust code, compiled for the phone's processor an
 | File | What it does |
 | --- | --- |
 | `src/world.rs` | Rules: raft, building, tether, veilrays, swimming, weather, survival, goals, saving |
+| `src/camp.rs` | Building on land: the camp's own grid, digging, turning pieces, keeping camps while away |
 | `src/coop.rs` | Friends aboard: what the owner of the raft and each guest tell each other |
 | `src/lan.rs` | The same messages over Wi-Fi, for the app |
 | `src/shaders/beasts.glsl` | Joints and movement of every animal |
@@ -47,6 +50,7 @@ Rules and renderer are the same Rust code, compiled for the phone's processor an
 | `src/beasts.rs` | How animals live, hunt and flee |
 | `src/pose.rs` | The character's skeleton: strides, swimming, holding things |
 | `src/more.rs` | Models for stations, machines, weapons, newer animals and the sea bed |
+| `src/homes.rs` | Models for camps: walls, roofs, garden, furniture |
 | `src/chart.rs` | The sea chart: which place lies in which 440 m cell |
 | `src/craft.rs` | Models for sailing and the new places |
 | `src/island.rs` | Procedural islands: height field, biomes, sea beds, plants, ruins, animals |

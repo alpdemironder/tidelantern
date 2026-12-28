@@ -104,7 +104,7 @@ impl Game {
         pub fn pack(&self) -> String {
             let w = &self.w;
             let chest = w.chest.and_then(|k| w.tiles.get(&k)).and_then(|t| Some((format!("{:?}", t.item), t.bag.as_ref()?.0.clone())));
-            let (made, used) = w.power();
+            let (made, used) = w.power(w.on_land());
             serde_json::json!({ "pack": w.pack.0, "chest": chest, "kit": w.kit, "gear": w.gear, "stock": w.stock(), "why": (0..RECIPES.len()).map(|n| w.cannot(n)).collect::<Vec<_>>(), "ammo": w.ammo, "power": [made, used], "near": w.near_stations() }).to_string()
         }
         /// Names and recipes, which never change.
@@ -126,7 +126,8 @@ impl Game {
         pub fn test_stock(&mut self) { for (t, a) in ABOUT.iter().enumerate() { self.w.pack.0.push((t as u8, a.1)); } }
         pub fn test_kit(&mut self, kit: &[u8]) { for (k, t) in kit.iter().enumerate().take(KIT) { self.w.kit[k] = *t; } }
         pub fn set_piece(&mut self, p: usize) { self.w.piece = p.min(PIECES.len() - 1); self.w.turn = 0; }
-        pub fn rotate(&mut self) { self.w.turn = (self.w.turn + 1) % 6; }
+        /// Turns the piece in hand, or what stands where the player looks if there is something.
+        pub fn rotate(&mut self, back: bool) { if self.w.turnable().is_some() { self.w.act(Act::Turn, [back as i32, 0, 0, 0, 0]); } else { self.w.turn_piece(back); } }
         pub fn undo(&mut self) { self.w.act(Act::Undo, [0; 5]); }
         pub fn pick(&mut self) { self.w.pick(); }
         pub fn anchor(&mut self) { self.w.act(Act::Anchor, [0; 5]); }
@@ -248,7 +249,7 @@ impl Game {
                 v.x.atan2(-v.y) + w.yaw
             });
             let bearing = |p: glam::Vec2| { let v = p - w.pos.xz(); (v.x.atan2(-v.y) + w.yaw, v.length()) };
-            let isle = w.isle.as_ref().map(|i| { let b = bearing(i.pos); (i.name.clone(), format!("{:?}", i.biome), i.found || i.biome.title().is_some(), b.0, b.1, i.props.iter().find_map(|p| Some((bearing(i.out(p.pos.xz())).0, match p.kind { PropKind::Stone => "Pattern stone", PropKind::Beacon if !w.lit.contains(&i.cell) => "Beacon", PropKind::Trader => "Tollkeeper", PropKind::Needle => "Mother Lens", _ => return None })))) });
+            let isle = w.isle.as_ref().map(|i| { let b = bearing(i.pos); (i.name.clone(), format!("{:?}", i.biome), i.found || i.biome.title().is_some(), b.0, (b.1 - i.half + 60.0).max(0.0), i.props.iter().find_map(|p| Some((bearing(i.out(p.pos.xz())).0, match p.kind { PropKind::Stone => "Pattern stone", PropKind::Beacon if !w.lit.contains(&i.cell) => "Beacon", PropKind::Trader => "Tollkeeper", PropKind::Needle => "Mother Lens", _ => return None })))) });
             let home = bearing(glam::Vec2::ZERO);
             let mark = w.mark.and_then(|c| chart::site(w.seed, c)).map(|s| { let b = bearing(w.from_world(s.at)); (b.0, b.1, s.kind(), w.known.get(&s.cell).copied().unwrap_or(0)) });
             let wind = crate::util::spin(WIND, -w.course);
@@ -258,7 +259,7 @@ impl Game {
                 "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
                 "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt(), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()
@@ -266,7 +267,8 @@ impl Game {
         /// The sea chart, as JSON: the raft, the wind, and every charted place.
         pub fn chart(&self) -> String {
             let w = &self.w;
-            let sites: Vec<_> = w.charted().into_iter().map(|(s, k)| serde_json::json!({ "c": s.cell, "at": [s.at.x, s.at.y], "kind": s.kind(), "k": k, "relic": s.relic(), "lit": w.lit.contains(&s.cell) })).collect();
+            let camps = w.camp_cells();
+            let sites: Vec<_> = w.charted().into_iter().map(|(s, k)| serde_json::json!({ "c": s.cell, "at": [s.at.x, s.at.y], "kind": s.kind(), "k": k, "relic": s.relic(), "big": s.big(), "camp": camps.contains(&s.cell), "lit": w.lit.contains(&s.cell) })).collect();
             serde_json::json!({ "at": [w.place.x, w.place.y], "course": w.course, "wind": [WIND.x, WIND.y], "mark": w.mark, "crowned": w.crowned, "sites": sites }).to_string()
         }
         pub fn set_mark(&mut self, x: i32, y: i32) { self.w.act(Act::Mark, [x, y, 0, 0, 0]); }
@@ -275,15 +277,31 @@ impl Game {
         /// Test hook: sails the raft at once to `off` metres south of the nth landmark (five old places by kind, then the Howl, the Moorage, a whirlpool).
         pub fn test_sail(&mut self, n: usize, off: f32) -> String {
             use crate::island::{Biome, RELICS};
-            let want = match n { 0..=4 => chart::Place::Isle(RELICS[n]), 5 => chart::Place::Isle(Biome::Howl), 6 => chart::Place::Isle(Biome::Moorage), _ => chart::Place::Gyre };
+            let want = match n { 0..=4 => chart::Place::Isle(RELICS[n]), 5 => chart::Place::Isle(Biome::Howl), 6 => chart::Place::Isle(Biome::Moorage), 8..=10 => chart::Place::Isle(crate::island::BIG[n - 8]), _ => chart::Place::Gyre };
             let Some(s) = chart::around(self.w.seed, glam::Vec2::ZERO, 9).into_iter().find(|s| s.what == want) else { return String::new() };
-            self.w.isle = None;
+            self.w.drop_isle();
             self.w.stacks.clear();
             self.w.place = s.at + glam::vec2(0.0, off);
             self.w.course = 0.0;
             self.w.helm = false;
             self.w.step(1.0 / 60.0, &Input::default());
             format!("{:?} at {}", s.what, s.at)
+        }
+        /// Test hook: a homestead on the nth great island, seen from `back` metres off at an angle.
+        pub fn test_camp(&mut self, n: usize, back: f32, yaw: f32, up: f32) -> Vec<f32> {
+            self.test_sail(8 + n % 3, 132.0);
+            self.w.anchored = true;
+            // At no distance: nothing built yet, standing on the spot.
+            let spot = if back > 0.0 { self.w.homestead() } else { self.w.level_spot().map(|k| { let p = self.w.spot(k.0, k.1, crate::world::LAND); vec3(p.x, self.w.ground(p), p.y) }) };
+            let Some(c) = spot else { return vec![] };
+            let p = c + vec3(yaw.sin() * back, 0.0, yaw.cos() * back);
+            self.w.ashore = true;
+            self.w.swimming = false;
+            self.w.pos = vec3(p.x, self.w.ground(p.xz()).max(c.y - 0.5) + up, p.z);
+            self.w.eye_y = self.w.pos.y + EYE;
+            self.w.yaw = yaw;
+            self.w.pitch = if back > 0.0 { ((c.y + 1.2 - self.w.eye_y) / back).atan() } else { -0.7 };
+            vec![p.x, self.w.pos.y, p.z, c.y]
         }
         pub fn test_set(&mut self, course: f32, sail: f32, time: f32) { self.w.course = course; self.w.sail = sail; self.w.time = time; }
         pub fn test_giant(&mut self) { self.w.giant = Some((vec3(27.0, -1.0, -10.0), 0.0, 70.0)); }

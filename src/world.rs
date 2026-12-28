@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "keep.rs"]
 mod keep;
+#[path = "camp.rs"]
+mod camp;
+pub use camp::*;
 #[path = "coop.rs"]
 pub mod coop;
 use coop::Role;
@@ -91,9 +94,9 @@ pub fn edge_mid(e: &EdgeKey) -> Vec2 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Item { None, Heart, Ramp, Still, Planter, Lantern, Hammock, Flare, Banner, Spinner, Nook, Locker, Helm, Sail, Engine, Bench, Kiln, Galley, Crate, Hold, Mill, Condenser, Hothouse, Dredge, ArcLamp, Table, Fern }
+pub enum Item { None, Heart, Ramp, Still, Planter, Lantern, Hammock, Flare, Banner, Spinner, Nook, Locker, Helm, Sail, Engine, Bench, Kiln, Galley, Crate, Hold, Mill, Condenser, Hothouse, Dredge, ArcLamp, Table, Fern, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum EdgeKind { Wall, Porthole, Rail, HalfWall, Arch, Door, Lattice, Ladder, Net, Bulwark, Window }
+pub enum EdgeKind { Wall, Porthole, Rail, HalfWall, Arch, Door, Lattice, Ladder, Net, Bulwark, Window, Steps, StoneWall, Picket, Gate }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Piece {
     Deck, Loft, Plating, Ramp, Ladder,
@@ -102,9 +105,10 @@ pub enum Piece {
     Still, Planter, Lantern, Hammock, Net, Flare,
     Banner, Spinner, Nook, Glaze, Dismantle, Locker, Helm, Sail, Engine,
     Armour, Bulwark, Window, Bench, Kiln, Galley, Crate, Hold, Mill, Condenser, Hothouse, Dredge, ArcLamp, Table, Fern,
+    Steps, StoneWall, Picket, Gate, Thatch, Steeple, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue,
 }
 /// Everything the build menu needs: piece, menu group, pattern that unlocks it (0 = known), cost.
-pub const PIECES: [(Piece, &str, u8, Cost); 45] = [
+pub const PIECES: [(Piece, &str, u8, Cost); 60] = [
     (Piece::Deck, "Structure", 0, raw([1, 2, 1, 0, 0])),
     (Piece::Loft, "Structure", 0, raw([3, 2, 1, 0, 0])),
     (Piece::Ramp, "Structure", 0, raw([2, 3, 0, 0, 0])),
@@ -150,6 +154,21 @@ pub const PIECES: [(Piece, &str, u8, Cost); 45] = [
     (Piece::ArcLamp, "Machines", 0, some(&[(Thing::Bellsteel, 1), (Thing::Cell, 2), (Thing::Pane, 1)])),
     (Piece::Table, "Decor", 0, some(&[(Thing::Bellwood, 3)])),
     (Piece::Fern, "Decor", 0, some(&[(Thing::Brick, 2), (Thing::Kelp, 2)])),
+    (Piece::Steps, "Structure", 0, some(&[(Thing::Bellwood, 2), (Thing::Copper, 1)])),
+    (Piece::StoneWall, "Walls", 0, some(&[(Thing::Slate, 4)])),
+    (Piece::Picket, "Walls", 0, some(&[(Thing::Bellwood, 1)])),
+    (Piece::Gate, "Walls", 0, some(&[(Thing::Bellwood, 2), (Thing::Copper, 1)])),
+    (Piece::Thatch, "Roofs", 0, some(&[(Thing::Kelp, 5), (Thing::Bellwood, 1)])),
+    (Piece::Steeple, "Roofs", 0, some(&[(Thing::Slate, 5), (Thing::Copper, 2)])),
+    (Piece::Campfire, "Stations", 0, some(&[(Thing::Slate, 3), (Thing::Bellwood, 2)])),
+    (Piece::Bed, "Stations", 0, some(&[(Thing::Bellwood, 4), (Thing::Cloth, 2)])),
+    (Piece::Garden, "Stations", 0, some(&[(Thing::Bellwood, 3), (Thing::Kelp, 4)])),
+    (Piece::Chair, "Decor", 0, some(&[(Thing::Bellwood, 1), (Thing::Kelp, 1)])),
+    (Piece::Shelf, "Storage", 0, some(&[(Thing::Bellwood, 3)])),
+    (Piece::LampPost, "Stations", 0, some(&[(Thing::Slate, 2), (Thing::Copper, 2), (Thing::Glass, 1), (Thing::Ember, 1)])),
+    (Piece::FlowerBed, "Decor", 0, some(&[(Thing::Slate, 1), (Thing::Kelp, 2)])),
+    (Piece::Fountain, "Decor", 0, some(&[(Thing::Slate, 6), (Thing::Copper, 2)])),
+    (Piece::Statue, "Decor", 0, some(&[(Thing::Slate, 8)])),
 ];
 impl Piece {
     fn index(self) -> usize { PIECES.iter().position(|p| p.0 == self).unwrap() }
@@ -158,7 +177,7 @@ impl Piece {
     pub fn edge(self) -> Option<EdgeKind> {
         Some(match self {
             Piece::Rail => EdgeKind::Rail, Piece::Wall => EdgeKind::Wall, Piece::Porthole => EdgeKind::Porthole, Piece::HalfWall => EdgeKind::HalfWall,
-            Piece::Arch => EdgeKind::Arch, Piece::Door => EdgeKind::Door, Piece::Lattice => EdgeKind::Lattice, Piece::Ladder => EdgeKind::Ladder, Piece::Net => EdgeKind::Net, Piece::Bulwark => EdgeKind::Bulwark, Piece::Window => EdgeKind::Window,
+            Piece::Arch => EdgeKind::Arch, Piece::Door => EdgeKind::Door, Piece::Lattice => EdgeKind::Lattice, Piece::Ladder => EdgeKind::Ladder, Piece::Net => EdgeKind::Net, Piece::Bulwark => EdgeKind::Bulwark, Piece::Window => EdgeKind::Window, Piece::Steps => EdgeKind::Steps, Piece::StoneWall => EdgeKind::StoneWall, Piece::Picket => EdgeKind::Picket, Piece::Gate => EdgeKind::Gate,
             _ => return None,
         })
     }
@@ -168,21 +187,24 @@ impl Piece {
             Piece::Flare => Item::Flare, Piece::Banner => Item::Banner, Piece::Spinner => Item::Spinner, Piece::Nook => Item::Nook, Piece::Locker => Item::Locker, Piece::Helm => Item::Helm, Piece::Sail => Item::Sail, Piece::Engine => Item::Engine,
             Piece::Bench => Item::Bench, Piece::Kiln => Item::Kiln, Piece::Galley => Item::Galley, Piece::Crate => Item::Crate, Piece::Hold => Item::Hold, Piece::Mill => Item::Mill, Piece::Condenser => Item::Condenser,
             Piece::Hothouse => Item::Hothouse, Piece::Dredge => Item::Dredge, Piece::ArcLamp => Item::ArcLamp, Piece::Table => Item::Table, Piece::Fern => Item::Fern,
+            Piece::Campfire => Item::Campfire, Piece::Bed => Item::Bed, Piece::Garden => Item::Garden, Piece::Chair => Item::Chair, Piece::Shelf => Item::Shelf, Piece::LampPost => Item::LampPost, Piece::FlowerBed => Item::FlowerBed, Piece::Fountain => Item::Fountain, Piece::Statue => Item::Statue,
             _ => return None,
         })
     }
-    pub fn roof(self) -> Option<u8> { match self { Piece::Canopy => Some(0), Piece::Dome => Some(1), Piece::Roof => Some(2), _ => None } }
+    pub fn roof(self) -> Option<u8> { match self { Piece::Canopy => Some(0), Piece::Dome => Some(1), Piece::Roof => Some(2), Piece::Thatch => Some(3), Piece::Steeple => Some(4), _ => None } }
     /// Pieces that keep placing while the button is held.
-    fn repeats(self) -> bool { self.edge().is_some_and(|e| e != EdgeKind::Net && e != EdgeKind::Door) || self.roof().is_some() || matches!(self, Piece::Deck | Piece::Loft | Piece::Plating | Piece::Armour | Piece::Glaze) }
+    fn repeats(self) -> bool { self.edge().is_some_and(|e| !matches!(e, EdgeKind::Net | EdgeKind::Door | EdgeKind::Gate | EdgeKind::Steps)) || self.roof().is_some() || matches!(self, Piece::Deck | Piece::Loft | Piece::Plating | Piece::Armour | Piece::Glaze) }
 }
 fn piece_where(f: impl Fn(Piece) -> bool) -> Piece { PIECES.iter().map(|p| p.0).find(|p| f(*p)).unwrap() }
 fn item_piece(i: Item) -> Piece { piece_where(|p| p.item() == Some(i)) }
 fn edge_piece(e: EdgeKind) -> Piece { piece_where(|p| p.edge() == Some(e)) }
 fn roof_piece(r: u8) -> Piece { piece_where(|p| p.roof() == Some(r)) }
 impl EdgeKind {
-    fn stands(self) -> bool { !matches!(self, EdgeKind::Ladder | EdgeKind::Net) }
+    fn stands(self) -> bool { !matches!(self, EdgeKind::Ladder | EdgeKind::Net | EdgeKind::Steps) }
+    /// Opens and shuts.
+    pub fn swings(self) -> bool { matches!(self, EdgeKind::Door | EdgeKind::Gate) }
     /// Height that stops a walker, if any.
-    fn height(self, open: bool) -> f32 { match self { EdgeKind::Rail => 1.0, EdgeKind::HalfWall => 1.2, EdgeKind::Arch | EdgeKind::Net => 0.0, EdgeKind::Door if open => 0.0, _ => 2.4 } }
+    fn height(self, open: bool) -> f32 { match self { EdgeKind::Rail | EdgeKind::Picket => 1.0, EdgeKind::HalfWall => 1.2, EdgeKind::Arch | EdgeKind::Net | EdgeKind::Steps => 0.0, EdgeKind::Door | EdgeKind::Gate if open => 0.0, EdgeKind::Gate => 1.1, _ => 2.4 } }
 }
 /// Repair costs for the great lantern in the middle of the raft.
 pub const HEART: [Cost; 3] = [raw([6, 0, 2, 3, 0]), raw([10, 8, 0, 5, 2]), raw([16, 10, 0, 8, 5])];
@@ -209,14 +231,20 @@ pub struct Tile {
 }
 impl Item {
     /// Slots of a store.
-    pub fn slots(self) -> usize { match self { Item::Crate => 12, Item::Hold => 30, _ => 0 } }
+    pub fn slots(self) -> usize { match self { Item::Crate => 12, Item::Hold => 30, Item::Shelf => 8, _ => 0 } }
     /// Power it makes (above 0) or needs (below).
     pub fn power(self) -> f32 { match self { Item::Mill => 3.0, Item::Condenser | Item::Hothouse | Item::ArcLamp => -1.0, Item::Dredge => -2.0, _ => 0.0 } }
     fn station(self) -> Option<At> { match self { Item::Bench => Some(At::Bench), Item::Kiln => Some(At::Kiln), Item::Galley => Some(At::Galley), _ => None } }
+    /// Stands the same whichever way it is turned, or always faces the bow.
+    fn fixed(self) -> bool { matches!(self, Item::None | Item::Heart | Item::Helm | Item::Sail | Item::Mill | Item::Spinner | Item::ArcLamp | Item::Fern) }
+    /// What a light keeps at bay round it.
+    fn wards(self) -> f32 { match self { Item::Campfire => 7.0, Item::LampPost => 5.5, Item::Lantern => 4.5, Item::ArcLamp => 9.0, _ => 0.0 } }
+    /// Machines and things that only make sense afloat.
+    fn seagoing(self) -> bool { matches!(self, Item::Helm | Item::Sail | Item::Engine | Item::Dredge | Item::Flare) }
 }
 impl Tile {
     pub fn full(&self) -> f32 { if self.steel { 600.0 } else if self.plated { 260.0 } else { 100.0 } }
-    fn new(item: Item) -> Self {
+    pub(crate) fn new(item: Item) -> Self {
         Tile { hp: 100.0, item, rot: 0, grow: 0.0, canopy: false, roof: 0, glaze: 0, plated: false, steel: false, bag: (item.slots() > 0).then(|| Bag::new(item.slots())) }
     }
 }
@@ -278,7 +306,9 @@ pub struct Event { pub kind: std::borrow::Cow<'static, str>, pub text: String }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Target { Tile(Key), Edge(EdgeKey) }
 #[derive(Clone, Copy)]
-pub struct Ghost { pub target: Target, pub rot: u8, pub ok: bool, pub why: &'static str }
+pub struct Ghost { pub target: Target, pub rot: u8, pub ok: bool, pub why: &'static str,
+    /// Middle of the hex or edge at floor height, in the frame of the raft.
+    pub at: Vec3 }
 #[derive(Clone, Copy, PartialEq)]
 enum Focus { Tile(Key), Door(EdgeKey), Prop(usize) }
 /// A flare bolt in flight, for drawing.
@@ -345,6 +375,9 @@ struct Save {
     /// Friends who have been aboard, and what they carried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     crew: Vec<(String, coop::Stowed)>,
+    /// What has been built on land.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    camps: Vec<(Cell, Camp)>,
 }
 
 pub struct World {
@@ -372,8 +405,12 @@ pub struct World {
     pub wind_up: f32,
     pub ammo: u8,
     pub shots_out: Vec<Shot>,
-    /// 1 when every machine has the power it wants.
+    /// 1 when every machine has the power it wants: aboard, and in the camp.
     pub flow: f32,
+    pub flow_land: f32,
+    /// Where the camp on the island in sight has its grid; its decks are in `tiles` from level `LAND` up.
+    pub camp: Option<Ground>,
+    pub camps: BTreeMap<Cell, Camp>,
     tired: f32,
     pub moves: crate::pose::Moves,
     faced: f32,
@@ -468,7 +505,7 @@ impl World {
             tiles: BTreeMap::new(), edges: BTreeMap::new(), rev: 1,
             pos: vec3(0.0, 0.0, -0.92), vel: Vec3::ZERO, eye_y: EYE, yaw: 0.0, pitch: -0.05,
             swimming: false, grounded: true, bob: 0.0,
-            vigor: 100.0, water: 80.0, food: 80.0, pack: Bag::new(SLOTS[0]), kit: START, chest: None, arm: 0, wind_up: 0.0, ammo: 0, shots_out: vec![], flow: 1.0, tired: 0.0, moves: Default::default(), faced: 0.0, crushed: 0.0, vaults: 0, full_told: 0.0,
+            vigor: 100.0, water: 80.0, food: 80.0, pack: Bag::new(SLOTS[0]), kit: START, chest: None, arm: 0, wind_up: 0.0, ammo: 0, shots_out: vec![], flow: 1.0, flow_land: 1.0, camp: None, camps: BTreeMap::new(), tired: 0.0, moves: Default::default(), faced: 0.0, crushed: 0.0, vaults: 0, full_told: 0.0,
             tool: 0, piece: 0, turn: 0, tether: Tether::Idle, head: Vec3::ZERO, head_vel: Vec3::ZERO, swing: 0.0,
             salvage: vec![], stacks: vec![], rays: vec![], clock: 0.0, time: 0.30, heart: 0, quest: 0, repelled: 0,
             events: vec![], hurt: 0.0,
@@ -506,7 +543,7 @@ impl World {
 
     // ---- spawning -----------------------------------------------------------
     fn extent(&self) -> f32 {
-        self.tiles.keys().map(|k| center(k.0, k.1).length()).fold(0.0, f32::max)
+        self.tiles.keys().filter(|k| k.2 < LAND).map(|k| center(k.0, k.1).length()).fold(0.0, f32::max)
     }
     fn spawn_salvage(&mut self, z: f32) {
         let roll = self.rng.f();
@@ -525,18 +562,20 @@ impl World {
     /// Test hook: makes the nth biome's island abeam, with its nearest beach about 13 m off.
     pub fn spawn_isle(&mut self, z: f32) {
         let side = if self.isles % 2 == 0 { 1.0 } else { -1.0 };
-        let all: Vec<Biome> = BIOMES.into_iter().chain(RELICS).chain([Biome::Moorage, Biome::Howl, Biome::Bluehole]).collect();
+        let all: Vec<Biome> = BIOMES.into_iter().chain(RELICS).chain([Biome::Moorage, Biome::Howl, Biome::Bluehole]).chain(BIG).collect();
         let biome = all[self.isles as usize % all.len()];
         let mut isle = Island::new(self.next_id, self.seed ^ self.isles.wrapping_mul(7717), biome, Vec2::ZERO);
         self.next_id += 1;
         if RELICS.contains(&biome) { isle.props[0].kind = PropKind::Beacon; }
         let mut reach: f32 = 0.0;
-        for z in -30..=30 { for x in 0..58 { if isle.local(vec2(-side * x as f32, z as f32)) > 0.0 { reach = reach.max(x as f32); } } }
+        let far = biome.half() as i32 - 2;
+        for z in -30..=30 { for x in 0..far { if isle.local(vec2(-side * x as f32, z as f32)) > 0.0 { reach = reach.max(x as f32); } } }
         (self.place, self.course) = (Vec2::ZERO, 0.0);
         isle.at = vec2(side * (self.extent() + 13.0 + reach), z);
         isle.pos = isle.at;
         isle.cell = (900 + self.isles as i32, 900);
         self.isles += 1;
+        self.drop_isle();
         self.near_told = false;
         self.fixed = true;
         self.stacks.clear();
@@ -552,7 +591,7 @@ impl World {
     pub fn from_world(&self, p: Vec2) -> Vec2 { spin(p - self.place, -self.course) }
     fn first_chart(&mut self) {
         self.known.insert((0, 0), 1);
-        for (c, b) in chart::landmarks(self.seed) { if b == Biome::Moorage { self.known.insert(c, 1); } }
+        for (c, b) in chart::landmarks(self.seed) { if matches!(b, Biome::Moorage | Biome::Highmeadow) { self.known.insert(c, 1); } }
     }
     /// Puts the nearest unknown places on the chart, one of the old ones first. Returns how many.
     fn reveal(&mut self, n: usize) -> usize {
@@ -600,13 +639,13 @@ impl World {
         let fired = self.tiles.values().filter(|t| t.item == Item::Engine && t.grow > 0.0).count() as f32;
         let cloth = self.count(Item::Sail) * self.draw_of_wind() * if self.extras & 1 != 0 { 1.35 } else { 1.0 } * (1.0 + self.storm * 0.25);
         let push = (cloth + fired * 1.8) * self.sail;
-        let load = 0.55 + self.tiles.len() as f32 * 0.012;
+        let load = 0.55 + self.decks() as f32 * 0.012;
         DRIFT * 0.8 + 7.2 * push / (push + load)
     }
     /// How deep the raft sits in rock or sand at a place and heading; 0 when it floats free.
     fn grounding(&self, place: Vec2, course: f32) -> (f32, Vec2) {
         let (mut worst, mut at) = (0.0f32, Vec2::ZERO);
-        let isle = self.isle.as_ref().filter(|i| i.at.distance(place) < SIZE * 0.5 + self.extent() + 3.0);
+        let isle = self.isle.as_ref().filter(|i| i.at.distance(place) < i.half + self.extent() + 3.0);
         let turned = |c: Vec2| self.from_world(place + spin(c, course));
         for k in self.tiles.keys().filter(|k| k.2 == 0) {
             let c = center(k.0, k.1);
@@ -614,6 +653,7 @@ impl World {
                 let l = place + spin(c, course) - i.at;
                 let deep = (0..6).map(|n| i.local(l + dir_vec(n) * APO)).fold(i.local(l), f32::max);
                 if deep + 0.5 > worst { worst = deep + 0.5; at = c; }
+                for c2 in &i.piers { let into = R * 1.9 - c2.distance(l); if into > worst { worst = into; at = c; } }
                 for p in i.props.iter().filter(|p| p.kind.rise() > 0.0 && p.pos.y + p.kind.rise() * p.scale > -0.3 && p.pos.xz().distance(l) < 12.0) {
                     let feet: [Vec2; 2] = if p.kind == PropKind::Rib { let e = Vec2::from_angle(-p.rot) * 6.6 * p.scale; [e, -e] } else { [Vec2::ZERO; 2] };
                     for f in feet {
@@ -648,7 +688,7 @@ impl World {
         for t in self.tiles.values_mut().filter(|t| t.item == Item::Engine && t.grow > 0.0) {
             if self.sail > 0.05 && !self.anchored { t.grow = (t.grow - dt / 90.0 * self.sail).max(0.0); }
         }
-        let heavy = 1.0 / (1.0 + self.tiles.len() as f32 * 0.006);
+        let heavy = 1.0 / (1.0 + self.decks() as f32 * 0.006);
         let mut turn = if self.anchored { 0.0 } else { -self.rudder * (0.20 + 0.30 * (self.speed.abs() / 4.5).min(1.0)) * heavy * if self.speed < -0.2 { -1.0 } else { 1.0 } };
         let mut flow = Vec2::ZERO;
         self.pool = chart::around(self.seed, self.place, 1).into_iter().find(|s| s.what == Place::Gyre && s.at.distance(self.place) < SIGHT).map(|s| s.at).filter(|_| !self.fixed);
@@ -726,32 +766,36 @@ impl World {
     fn step_world(&mut self, dt: f32) {
         if self.fixed { return; }
         let near = chart::around(self.seed, self.place, 1);
-        let best = near.iter().find(|s| matches!(s.what, Place::Isle(_)));
-        let have = self.isle.as_ref().map(|i| (i.cell, i.at.distance(self.place)));
+        // Distances to the shore of a plain island; great ones reach further out.
+        let here = self.place;
+        let gap = |s: &Site| s.at.distance(here) - s.wide();
+        let best = near.iter().filter(|s| matches!(s.what, Place::Isle(_))).min_by(|a, b| gap(a).total_cmp(&gap(b)));
+        let have = self.isle.as_ref().map(|i| (i.cell, i.at.distance(self.place) - i.half + 60.0));
         let swap = match (have, best) {
-            (Some((c, d)), Some(b)) => c != b.cell && d > 150.0 && b.at.distance(self.place) < d - 12.0 || d > SIGHT + 25.0,
+            (Some((c, d)), Some(b)) => c != b.cell && d > 150.0 && gap(b) < d - 12.0 || d > SIGHT + 25.0,
             (Some((_, d)), None) => d > SIGHT + 25.0,
             (None, _) => false,
         };
-        if swap && !self.ashore && !self.net.folk.iter().any(|f| f.ashore) { self.isle = None; self.trading = false; }
+        if swap && !self.ashore && !self.net.folk.iter().any(|f| f.ashore) { self.drop_isle(); self.trading = false; }
         if self.isle.is_none() {
-            if let Some(s) = best.filter(|s| s.at.distance(self.place) < SIGHT) { self.make_isle(*s); }
+            if let Some(s) = best.filter(|s| gap(s) < SIGHT).copied() { self.make_isle(s); }
         }
         for s in &near {
+            let near_by = s.at.distance(self.place) - s.wide() < SIGHT * 0.9;
             let k = self.known.entry(s.cell).or_insert(0);
-            if *k < 2 && s.at.distance(self.place) < SIGHT * 0.9 {
+            if *k < 2 && near_by {
                 *k = 2;
                 if let Place::Isle(b) = s.what { if let Some(t) = b.title() { self.event("sight", t); } } else { self.event("sight", "A whirlpool. Give it room."); }
             }
         }
         self.known.retain(|_, k| *k > 0);
-        if self.mark.and_then(|c| chart::site(self.seed, c)).is_some_and(|s| s.at.distance(self.place) < 62.0) { self.mark = None; }
+        if self.mark.and_then(|c| chart::site(self.seed, c)).is_some_and(|s| s.at.distance(self.place) < 62.0 + s.wide()) { self.mark = None; }
         // Now and then something very large keeps the raft company.
         self.giant_in -= dt;
         if self.giant_in <= 0.0 && self.giant.is_none() {
             self.giant_in = self.rng.range(320.0, 560.0);
             let side = if self.rng.f() < 0.5 { -1.0 } else { 1.0 };
-            if self.isle.as_ref().is_none_or(|i| i.pos.length() > 130.0) {
+            if self.isle.as_ref().is_none_or(|i| i.pos.length() > i.half + 70.0) {
                 self.giant = Some((vec3(side * (self.extent() + 27.0), -9.0, 24.0), 0.0, 75.0));
                 self.event("giant", "Something vast is surfacing beside you");
             } else { self.giant_in = 40.0; }
@@ -788,10 +832,11 @@ impl World {
         i.pos = spin(i.at - self.place, -self.course);
         self.near_told = false;
         self.salvage.retain(|s| s.held || s.stack.is_some() || i.height(s.pos.xz()) < -0.6);
-        let gone: Vec<u32> = self.stacks.iter().filter(|s| s.pos.distance(i.pos) < 72.0).map(|s| s.id).collect();
+        let gone: Vec<u32> = self.stacks.iter().filter(|s| s.pos.distance(i.pos) < i.half + 12.0).map(|s| s.id).collect();
         self.stacks.retain(|s| !gone.contains(&s.id));
         self.salvage.retain(|s| s.stack.is_none_or(|n| !gone.contains(&n)));
         self.isle = Some(i);
+        self.pitch_camp();
     }
     fn light_beacon(&mut self) {
         let Some(i) = &self.isle else { return };
@@ -857,20 +902,32 @@ impl World {
 
     // ---- raft geometry -----------------------------------------------------
     fn surface(&self, k: &Key, t: &Tile, p: Vec2) -> f32 {
-        let y = k.2 as f32 * LEVEL_H;
+        let y = self.floor_y(k.2);
         if t.item == Item::Ramp {
-            let f = (p - center(k.0, k.1)).dot(dir_vec(t.rot as usize)) / (2.0 * APO) + 0.5;
+            let f = (self.on_grid(p, k.2) - center(k.0, k.1)).dot(dir_vec(t.rot as usize % 6)) / (2.0 * APO) + 0.5;
             y + f.clamp(0.0, 1.0) * LEVEL_H
         } else {
             y
         }
     }
+    /// Highest floor at a place that is not above `max_y`, on the raft or in the camp.
+    fn floor_in(&self, land: bool, p: Vec2, max_y: f32) -> Option<f32> {
+        if land && self.camp.is_none() { return None; }
+        let base = if land { LAND } else { 0 };
+        let g = self.on_grid(p, base);
+        let (q, r) = hex_at(g);
+        let deck = (base..=top_of(base)).filter_map(|l| self.tiles.get(&(q, r, l)).map(|t| self.surface(&(q, r, l), t, p)));
+        // Steps lead down from an outer edge.
+        let steps = self.edges.iter().filter(|(e, k)| **k == EdgeKind::Steps && (e.2 >= LAND) == land && center(e.0, e.1).distance_squared(g) < 25.0).filter_map(|(e, _)| {
+            let n = self.steps_out(e);
+            let v = g - edge_mid(e);
+            let d = v.dot(n);
+            (d > -0.1 && d < STEPS && v.perp_dot(n).abs() < 0.56).then(|| self.floor_y(e.2) - d.max(0.0) * STEEP)
+        });
+        deck.chain(steps).filter(|y| *y <= max_y).reduce(f32::max)
+    }
     fn floor_at(&self, p: Vec2, max_y: f32) -> Option<f32> {
-        let (q, r) = hex_at(p);
-        (0..=MAX_LEVEL)
-            .filter_map(|l| self.tiles.get(&(q, r, l)).map(|t| self.surface(&(q, r, l), t, p)))
-            .filter(|y| *y <= max_y)
-            .fold(None, |a: Option<f32>, y| Some(a.map_or(y, |b| b.max(y))))
+        match (self.floor_in(false, p, max_y), self.floor_in(true, p, max_y)) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) }
     }
     /// Ground height in raft space.
     pub fn ground(&self, p: Vec2) -> f32 { self.isle.as_ref().map_or(-20.0, |i| i.height(p)) - DECK_Y }
@@ -879,12 +936,13 @@ impl World {
         let mut p = p;
         let head = y + 1.7;
         for (e, kind) in &self.edges {
-            let base = e.2 as f32 * LEVEL_H;
+            let m = self.edge_at(e);
+            if m.distance_squared(p) > 4.0 { continue; }
+            let base = self.floor_y(e.2);
             let high = kind.height(self.open.contains(e));
             let top = base + high;
             if high == 0.0 || y + 0.35 > top || head < base { continue; }
-            let m = edge_mid(e);
-            let n = dir_vec(e.3 as usize);
+            let n = self.edge_out(e);
             let along = vec2(-n.y, n.x);
             let d = p - m;
             let near = m + along * d.dot(along).clamp(-R * 0.5, R * 0.5);
@@ -895,18 +953,19 @@ impl World {
             }
         }
         for (k, t) in &self.tiles {
-            let base = k.2 as f32 * LEVEL_H;
+            let base = self.floor_y(k.2);
             if y > base + 1.1 || head < base { continue; }
-            let rad = match t.item { Item::Heart => 0.55, Item::Still => 0.42, Item::Planter => 0.45, Item::Lantern | Item::Banner | Item::Spinner => 0.14, Item::Flare => 0.40, Item::Nook => 0.34, Item::Locker => 0.42, Item::Helm => 0.30, Item::Sail => 0.16, Item::Engine => 0.50, Item::Bench => 0.50, Item::Kiln => 0.48, Item::Galley => 0.46, Item::Crate => 0.44, Item::Hold => 0.54, Item::Mill => 0.24, Item::Condenser => 0.42, Item::Hothouse => 0.52, Item::Dredge => 0.48, Item::ArcLamp => 0.22, Item::Table => 0.50, Item::Fern => 0.30, _ => continue };
-            let v = p - center(k.0, k.1);
+            let rad = match t.item { Item::Heart => 0.55, Item::Still => 0.42, Item::Planter => 0.45, Item::Lantern | Item::Banner | Item::Spinner => 0.14, Item::Flare => 0.40, Item::Nook => 0.34, Item::Locker => 0.42, Item::Helm => 0.30, Item::Sail => 0.16, Item::Engine => 0.50, Item::Bench => 0.50, Item::Kiln => 0.48, Item::Galley => 0.46, Item::Crate => 0.44, Item::Hold => 0.54, Item::Mill => 0.24, Item::Condenser => 0.42, Item::Hothouse => 0.52, Item::Dredge => 0.48, Item::ArcLamp => 0.22, Item::Table => 0.50, Item::Fern => 0.30, Item::Campfire => 0.40, Item::Bed => 0.55, Item::Garden => 0.62, Item::Chair => 0.26, Item::Shelf => 0.36, Item::LampPost => 0.16, Item::FlowerBed => 0.45, Item::Fountain => 0.68, Item::Statue => 0.40, _ => continue };
+            let c = self.spot(k.0, k.1, k.2);
+            let v = p - c;
             let l = v.length();
             if l < rad + PR {
-                p = center(k.0, k.1) + if l > 1e-4 { v / l } else { Vec2::X } * (rad + PR);
+                p = c + if l > 1e-4 { v / l } else { Vec2::X } * (rad + PR);
             }
         }
         if let Some(isle) = &self.isle {
             let l = isle.to(p);
-            if l.length() < SIZE * 0.5 {
+            if l.length() < isle.half {
                 for (c, r, base) in isle.solids() {
                     let v = l - c;
                     let d = v.length();
@@ -922,12 +981,11 @@ impl World {
             }
         }
         // Sides of a ramp cannot be entered from below.
-        let (q, r) = hex_at(p);
-        for l in 0..=MAX_LEVEL {
-            if let Some(t) = self.tiles.get(&(q, r, l)) {
+        for k in self.column(p) {
+            if let Some(t) = self.tiles.get(&k) {
                 if t.item == Item::Ramp {
-                    let s = self.surface(&(q, r, l), t, p);
-                    if s > y + 0.6 && y > l as f32 * LEVEL_H - 0.4 {
+                    let s = self.surface(&k, t, p);
+                    if s > y + 0.6 && y > self.floor_y(k.2) - 0.4 {
                         return self.pos.xz();
                     }
                 }
@@ -937,15 +995,16 @@ impl World {
     }
     pub fn eye(&self) -> Vec3 { vec3(self.pos.x, self.eye_y, self.pos.z) }
     pub fn look(&self) -> Vec3 { yaw_pitch_dir(self.yaw, self.pitch) }
-    pub fn level(&self) -> i32 { ((self.pos.y + 0.6) / LEVEL_H).floor().clamp(0.0, MAX_LEVEL as f32) as i32 }
+    pub fn level(&self) -> i32 { if self.on_land() { return LAND + ((self.pos.y + 0.6 - self.floor_y(LAND)) / LEVEL_H).floor().clamp(0.0, (top_of(LAND) - LAND) as f32) as i32; } ((self.pos.y + 0.6) / LEVEL_H).floor().clamp(0.0, MAX_LEVEL as f32) as i32 }
 
     // ---- building ----------------------------------------------------------
     pub fn afford(&self, c: &Cost) -> bool { let s = self.stock(); (0..THINGS).all(|i| s[i] >= c[i]) }
-    /// Pays from the pack first, then from the crates aboard.
+    /// Pays from the pack first, then from the crates at hand.
     fn pay(&mut self, c: &Cost) {
         for i in 0..THINGS {
             let mut left = c[i] - self.pack.take(i as u8, c[i]);
-            for t in self.tiles.values_mut() { if left <= 0 { break; } if let Some(b) = &mut t.bag { left -= b.take(i as u8, left); } }
+            let ashore = self.on_land();
+            for (_, t) in self.tiles.iter_mut().filter(|(k, _)| (k.2 >= LAND) == ashore) { if left <= 0 { break; } if let Some(b) = &mut t.bag { left -= b.take(i as u8, left); } }
         }
     }
 
@@ -963,7 +1022,8 @@ impl World {
     fn check(&self, piece: Piece, target: Target) -> &'static str {
         const TAKEN: &str = "Something is already here";
         const CLEAR: &str = "Needs clear deck above";
-        let me = hex_at(self.pos.xz());
+        let land = match target { Target::Tile(k) => k.2, Target::Edge(e) => e.2 } >= LAND;
+        let me = if land == self.on_land() { hex_at(self.on_grid(self.pos.xz(), if land { LAND } else { 0 })) } else { (999, 999) };
         let poor = if !self.known(piece) { "Find its pattern stone on an island" } else if self.afford(&piece.cost()) { "" } else { "Not enough salvage" };
         match target {
             Target::Edge(e) => {
@@ -977,6 +1037,7 @@ impl World {
                     return if swap { poor } else { TAKEN };
                 }
                 if piece == Piece::Net && (e.2 != 0 || sides[0] && sides[1]) { return "Nets hang over open water"; }
+                if piece == Piece::Steps && sides[0] && sides[1] { return "Steps lead down from an outer edge"; }
                 poor
             }
             Target::Tile(k) => {
@@ -984,7 +1045,8 @@ impl World {
                 let above = self.tiles.contains_key(&(k.0, k.1, k.2 + 1));
                 if matches!(piece, Piece::Deck | Piece::Loft) {
                     if here.is_some() { return TAKEN; }
-                    if k.2 > MAX_LEVEL { return "Too high"; }
+                    if k.2 > top_of(k.2) { return "Too high"; }
+                    if land { if let Some(why) = self.ground_check(k, piece) { return if why.is_empty() { poor } else { why }; } }
                     if k.2 == 0 {
                         if !DIRS.iter().any(|d| self.tiles.contains_key(&(k.0 + d.0, k.1 + d.1, 0))) { return "Must touch the raft"; }
                         if self.ground(center(k.0, k.1)) + DECK_Y > -0.6 { return "Too shallow here"; }
@@ -992,7 +1054,7 @@ impl World {
                     }
                     return match self.tiles.get(&(k.0, k.1, k.2 - 1)) {
                         None => "Needs deck below",
-                        Some(t) if t.item == Item::Ramp || t.canopy || matches!(t.item, Item::Heart | Item::Spinner | Item::Sail | Item::Mill) => CLEAR,
+                        Some(t) if t.item == Item::Ramp || t.canopy || matches!(t.item, Item::Heart | Item::Spinner | Item::Sail | Item::Mill | Item::Fountain | Item::Statue) => CLEAR,
                         _ => poor,
                     };
                 }
@@ -1008,9 +1070,10 @@ impl World {
                     return if t.item == Item::Heart { "The great lantern stays" } else if t.bag.as_ref().is_some_and(|b| !b.empty()) { "Empty it first" } else if bare && above { "It holds up the loft" } else if bare && me == (k.0, k.1) { "You are standing on it" } else { "" };
                 }
                 if t.item != Item::None { TAKEN }
-                else if piece == Piece::Ramp && (k.2 >= MAX_LEVEL || above || t.canopy) { CLEAR }
+                else if land && piece.item().is_some_and(Item::seagoing) { "This belongs on the raft" }
+                else if piece == Piece::Ramp && (k.2 >= top_of(k.2) || above || t.canopy) { CLEAR }
                 else if matches!(piece, Piece::Spinner | Piece::Sail | Piece::Mill) && (above || t.canopy) { CLEAR }
-                else if me == (k.0, k.1) && !matches!(piece, Piece::Lantern | Piece::Banner | Piece::Hammock) { "Step off this deck first" }
+                else if me == (k.0, k.1) && !matches!(piece, Piece::Lantern | Piece::Banner | Piece::Hammock | Piece::LampPost) { "Step off this deck first" }
                 else { poor }
             }
         }
@@ -1018,7 +1081,8 @@ impl World {
     fn nearest_side(v: Vec2) -> usize { (0..6).max_by(|a, b| dir_vec(*a).dot(v).total_cmp(&dir_vec(*b).dot(v))).unwrap() }
     /// What the player is pointing at for a piece, before symmetry.
     fn point(&self, piece: Piece) -> Option<Target> {
-        if self.swimming || self.ashore { return None; }
+        if self.swimming { return None; }
+        if self.on_land() { return self.point_ashore(piece); }
         let l = self.level();
         let p = self.aim(l)?;
         let (q, r) = hex_at(p);
@@ -1056,19 +1120,29 @@ impl World {
         if self.tool != 2 { return vec![]; }
         let piece = PIECES[self.piece].0;
         let Some(mut target) = self.point(piece) else { return vec![] };
-        let mut rot = (Self::nearest_side(self.look().xz().normalize_or_zero()) as u8 + self.turn) % 6;
+        let land = match target { Target::Tile(k) => k.2, Target::Edge(e) => e.2 } >= LAND;
+        // Steps of 30 degrees; walls and ramps only fit the six sides.
+        let six = piece.edge().is_some() || piece == Piece::Ramp;
+        let mut a = 2 * Self::nearest_side(self.grid_dir(self.look().xz().normalize_or_zero(), land)) as u8 + if six { self.turn & !1 } else { self.turn };
+        if let (Target::Edge(e), true) = (target, self.turn > 1 && !matches!(piece, Piece::Dismantle | Piece::Glaze)) {
+            // The wall moves round the hex it belongs to.
+            let k = self.aimed_hex(e);
+            target = Target::Edge(edge_key(k.0, k.1, e.2, (k.2 + self.turn as usize / 2) % 6));
+        }
         let mut out: Vec<Ghost> = vec![];
         let fold = if piece == Piece::Dismantle { 1 } else { self.fold.max(1) };
+        // Copies go round the great lantern, or round the first deck of a camp.
+        let (mq, mr) = if land { self.camp.map_or(match target { Target::Tile(k) => (k.0, k.1), Target::Edge(e) => (e.0, e.1) }, |c| c.mid) } else { (0, 0) };
         for _ in 0..fold {
             if !out.iter().any(|g| g.target == target) {
                 let why = self.check(piece, target);
-                out.push(Ghost { target, rot, ok: why.is_empty(), why });
+                out.push(Ghost { target, rot: rot_from(a), ok: why.is_empty(), why, at: self.ghost_at(target) });
             }
             for _ in 0..6 / fold {
-                rot = (rot + 1) % 6;
+                a += 2;
                 target = match target {
-                    Target::Tile(k) => Target::Tile((-k.1, k.0 + k.1, k.2)),
-                    Target::Edge(e) => Target::Edge(edge_key(-e.1, e.0 + e.1, e.2, (e.3 as usize + 1) % 6)),
+                    Target::Tile(k) => { let (q, r) = (k.0 - mq, k.1 - mr); Target::Tile((mq - r, mr + q + r, k.2)) }
+                    Target::Edge(e) => { let (q, r) = (e.0 - mq, e.1 - mr); Target::Edge(edge_key(mq - r, mr + q + r, e.2, (e.3 as usize + 1) % 6)) }
                 };
             }
         }
@@ -1093,7 +1167,7 @@ impl World {
     }
     fn remove_tile(&mut self, k: Key) {
         let mut spill = FREE;
-        for l in k.2..=MAX_LEVEL {
+        for l in k.2..=top_of(k.2) {
             if let Some(Tile { bag: Some(b), .. }) = self.tiles.remove(&(k.0, k.1, l)) { b.count(&mut spill); }
             for s in 0..6 {
                 self.open.remove(&edge_key(k.0, k.1, l, s));
@@ -1117,10 +1191,11 @@ impl World {
             }
             Target::Tile(k) => {
                 let above = self.tiles.contains_key(&(k.0, k.1, k.2 + 1));
-                let me = hex_at(self.pos.xz()) == (k.0, k.1);
+                let me = (k.2 >= LAND) == self.on_land() && hex_at(self.on_grid(self.pos.xz(), k.2)) == (k.0, k.1);
+                let base = !self.tiles.contains_key(&(k.0, k.1, k.2 - 1));
                 let t = self.tiles.get_mut(&k)?;
                 let p = if t.item != Item::None { if t.item == Item::Heart { return None; } item_piece(t.item) }
-                    else if t.canopy { roof_piece(t.roof) } else if t.steel { Piece::Armour } else if t.plated { Piece::Plating } else if k.2 > 0 { Piece::Loft } else { Piece::Deck };
+                    else if t.canopy { roof_piece(t.roof) } else if t.steel { Piece::Armour } else if t.plated { Piece::Plating } else if !base { Piece::Loft } else { Piece::Deck };
                 if t.bag.as_ref().is_some_and(|b| !b.empty()) { return None; }
                 let same = want.is_none_or(|w| w == p || (w == Piece::Deck && p == Piece::Loft));
                 if !same { return None; }
@@ -1134,6 +1209,7 @@ impl World {
             }
         };
         self.rev += 1;
+        if let Target::Tile(k) = target { if k.2 >= LAND { self.settle(); } }
         Some(found)
     }
     pub fn undo(&mut self) {
@@ -1177,7 +1253,9 @@ impl World {
                 Target::Tile(k) => {
                     let glaze = self.glaze;
                     if matches!(piece, Piece::Deck | Piece::Loft) {
+                        if k.2 >= LAND { self.break_ground(k); }
                         self.tiles.insert(k, Tile { glaze, ..Tile::new(Item::None) });
+                        if k.2 >= LAND { self.step_up(k); }
                     } else {
                         let t = self.tiles.get_mut(&k).unwrap();
                         if let Some(r) = piece.roof() { t.canopy = true; t.roof = r; }
@@ -1191,11 +1269,13 @@ impl World {
             done.push((g.target, piece));
         }
         if done.is_empty() { return; }
+        let done_on_land = done.iter().any(|d| matches!(d.0, Target::Tile(k) if k.2 >= LAND));
         if piece != Piece::Glaze {
             self.undo.push(done);
             if self.undo.len() > 30 { self.undo.remove(0); }
         }
         self.rev += 1;
+        if done_on_land { self.settle(); }
         self.event("build", "");
     }
 
@@ -1213,12 +1293,11 @@ impl World {
             if let Some((n, _)) = hit { return Some(Focus::Prop(n)); }
         }
         if self.swimming { return None; }
-        let l = self.level();
-        let door = self.edges.iter().filter(|(e, k)| **k == EdgeKind::Door && e.2 == l).map(|(e, _)| (edge_mid(e) - me, *e))
+        let door = self.edges.iter().filter(|(e, k)| k.swings() && self.beside(e.2)).map(|(e, _)| (self.edge_at(e) - me, *e))
             .filter(|(v, _)| v.length() < 1.7 && v.normalize_or_zero().dot(f) > 0.5).min_by(|a, b| a.0.length().total_cmp(&b.0.length()));
         let tile = self.tiles.iter()
-            .filter(|(k, t)| k.2 == l && matches!(t.item, Item::Heart | Item::Still | Item::Planter | Item::Hammock | Item::Locker | Item::Helm | Item::Engine | Item::Bench | Item::Kiln | Item::Galley | Item::Crate | Item::Hold | Item::Mill | Item::Condenser | Item::Hothouse | Item::Dredge | Item::ArcLamp))
-            .map(|(k, _)| (center(k.0, k.1) - me, *k))
+            .filter(|(k, t)| matches!(t.item, Item::Campfire | Item::Bed | Item::Garden | Item::Shelf | Item::Heart | Item::Still | Item::Planter | Item::Hammock | Item::Locker | Item::Helm | Item::Engine | Item::Bench | Item::Kiln | Item::Galley | Item::Crate | Item::Hold | Item::Mill | Item::Condenser | Item::Hothouse | Item::Dredge | Item::ArcLamp) && self.beside(k.2))
+            .map(|(k, _)| (self.spot(k.0, k.1, k.2) - me, *k))
             .filter(|(v, _)| v.length() < 2.3 && (v.normalize_or_zero().dot(f) > 0.55 || v.length() < 0.6))
             .min_by(|a, b| a.0.length().total_cmp(&b.0.length()));
         match (door, tile) {
@@ -1242,10 +1321,11 @@ impl World {
         let k = match self.focus()? {
             Focus::Prop(n) if self.isle.as_ref()?.props[n].kind == PropKind::Beacon => return Some(("Light the beacon".into(), LIGHT, self.afford(&LIGHT))),
             Focus::Prop(n) => return Some((self.isle.as_ref()?.props[n].kind.label()?.into(), FREE, true)),
-            Focus::Door(e) => return Some((if self.open.contains(&e) { "Close door" } else { "Open door" }.into(), FREE, true)),
+            Focus::Door(e) => return Some((format!("{} {}", if self.open.contains(&e) { "Close" } else { "Open" }, if self.edges.get(&e) == Some(&EdgeKind::Gate) { "gate" } else { "door" }), FREE, true)),
             Focus::Tile(k) => k,
         };
         let t = &self.tiles[&k];
+        let flow = self.flow_at(k.2);
         Some(match t.item {
             Item::Heart if self.heart < 3 => {
                 let c = HEART[self.heart];
@@ -1256,19 +1336,21 @@ impl World {
             Item::Bench => ("Craft at the workbench".into(), FREE, true),
             Item::Kiln => ("Fire the kiln".into(), FREE, true),
             Item::Galley => ("Cook".into(), FREE, true),
-            Item::Crate | Item::Hold => { let b = t.bag.as_ref()?; (format!("Open ({} of {} slots used)", b.0.iter().filter(|s| s.1 > 0).count(), b.0.len()), FREE, true) }
-            Item::Mill => { let (a, b) = self.power(); (format!("Power: {a:.0} made, {b:.0} used"), FREE, false) }
-            Item::Dredge => (if self.flow < 0.05 { "Needs power from a windmill".into() } else if t.grow >= 1.0 { "The dredge needs a crate with room".into() } else { format!("Dredging, {}%", (t.grow * 100.0) as i32) }, FREE, false),
+            Item::Campfire => ("Cook over the fire".into(), FREE, true),
+            Item::Crate | Item::Hold | Item::Shelf => { let b = t.bag.as_ref()?; (format!("Open ({} of {} slots used)", b.0.iter().filter(|s| s.1 > 0).count(), b.0.len()), FREE, true) }
+            Item::Mill => { let (a, b) = self.power(k.2 >= LAND); (format!("Power: {a:.0} made, {b:.0} used"), FREE, false) }
+            Item::Dredge => (if flow < 0.05 { "Needs power from a windmill".into() } else if t.grow >= 1.0 { "The dredge needs a crate with room".into() } else { format!("Dredging, {}%", (t.grow * 100.0) as i32) }, FREE, false),
             Item::ArcLamp => (if t.grow < 0.5 { "Needs power from a windmill" } else { "Keeps veilrays well away" }.into(), FREE, false),
-            Item::Condenser | Item::Hothouse if t.grow < 1.0 => (if self.flow < 0.05 { "Needs power from a windmill".into() } else { format!("Working, {}%", (t.grow * 100.0) as i32) }, FREE, false),
+            Item::Condenser | Item::Hothouse if t.grow < 1.0 => (if flow < 0.05 { "Needs power from a windmill".into() } else { format!("Working, {}%", (t.grow * 100.0) as i32) }, FREE, false),
             Item::Condenser => (format!("{} ({} left)", if self.water < 90.0 { "Drink" } else { "Fill a flask" }, t.grow as i32), FREE, true),
             Item::Hothouse => (format!("Pick {} pods", t.grow as i32), FREE, true),
             Item::Engine => (format!("Feed the engine ({} of 5)", t.grow.ceil() as i32), some(&[(Thing::Ember, 1)]), self.count_of(Thing::Ember) > 0 && t.grow <= FUEL - 1.0),
             Item::Still if t.grow >= 1.0 => (format!("{} ({} left)", if self.water < 90.0 { "Drink" } else { "Fill a flask" }, t.grow as i32), FREE, true),
             Item::Still => (format!("Condensing water, {}%", (t.grow * 100.0) as i32), FREE, false),
             Item::Planter if t.grow >= 1.0 => (if self.food < 80.0 { "Eat glowfruit" } else { "Pick 2 pods" }.into(), FREE, true),
-            Item::Hammock => if self.night() > 0.5 { ("Sleep until dawn".into(), FREE, true) } else { ("Rest here at night".into(), FREE, false) },
-            Item::Planter => (format!("Growing, {}%", (t.grow * 100.0) as i32), FREE, false),
+            Item::Garden if t.grow >= 1.0 => ("Pick 4 pods".into(), FREE, true),
+            Item::Hammock | Item::Bed => if self.night() > 0.5 { ("Sleep until dawn".into(), FREE, true) } else { ("Rest here at night".into(), FREE, false) },
+            Item::Planter | Item::Garden => (format!("Growing, {}%", (t.grow * 100.0) as i32), FREE, false),
             _ => return None,
         })
     }
@@ -1337,20 +1419,22 @@ impl World {
                     self.gear += 1;
                 } else { self.event("deny", "Not enough salvage"); }
             }
-            Item::Hammock if self.night() > 0.5 => {
+            Item::Hammock | Item::Bed if self.night() > 0.5 => {
                 if self.rays.iter().any(|r| r.state == RayState::Bite) {
                     self.event("deny", "Not while the deck is being chewed");
                     return;
                 }
                 self.time = if self.day_t() > 0.5 { self.time.floor() + 1.13 } else { self.time.floor() + 0.13 };
-                self.vigor = (self.vigor + 35.0).min(100.0);
+                self.vigor = (self.vigor + if item == Item::Bed { 70.0 } else { 35.0 }).min(100.0);
                 self.water = (self.water - 14.0).max(5.0);
                 self.food = (self.food - 12.0).max(5.0);
                 for r in &mut self.rays { r.state = RayState::Flee; r.timer = 5.0; }
                 self.event("sleep", "You slept until dawn");
             }
             Item::Bench | Item::Kiln | Item::Galley => self.event("craft", match item { Item::Bench => "1", Item::Kiln => "2", _ => "3" }),
-            Item::Crate | Item::Hold => { self.chest = Some(k); self.event("crate", ""); }
+            Item::Campfire => self.event("craft", "3"),
+            Item::Garden => { let t = self.tiles.get_mut(&k).unwrap(); if t.grow >= 1.0 { t.grow = 0.0; self.give(Thing::Pod, 4); self.event("loot", "+4 pods"); } }
+            Item::Crate | Item::Hold | Item::Shelf => { self.chest = Some(k); self.event("crate", ""); }
             Item::Hothouse => { let t = self.tiles.get_mut(&k).unwrap(); let n = t.grow as i32; if n > 0 { t.grow -= n as f32; self.give(Thing::Pod, n); self.event("loot", format!("+{n} pods")); } }
             Item::Still | Item::Planter | Item::Condenser => {
                 let t = self.tiles.get_mut(&k).unwrap();
@@ -1517,6 +1601,7 @@ impl World {
             match t.item {
                 Item::Still => t.grow = (t.grow + dt / 28.0).min(3.0),
                 Item::Planter => t.grow = (t.grow + dt / 80.0).min(1.0),
+                Item::Garden => t.grow = (t.grow + dt / 150.0).min(1.0),
                 _ => {}
             }
         }
@@ -1546,16 +1631,19 @@ impl World {
         let night = self.night() > 0.5;
         self.step_world(dt);
         let Some(isle) = &mut self.isle else { return };
-        let off = isle.pos.length();
-        let mut prey = vec![Prey { who: self.who, at: isle.to(me), h: self.pos.y + DECK_Y, ashore: self.ashore, swims: self.swimming }];
-        prey.extend(self.net.folk.iter().filter(|f| f.who != self.who).map(|f| Prey { who: f.who, at: isle.to(f.pos.xz()), h: f.pos.y + DECK_Y, ashore: f.ashore, swims: f.swims }));
+        let (off, isle_near) = (isle.pos.length(), isle.half + 2.0);
+        // Nothing hunts within the light of a fire.
+        let fires: Vec<(Vec2, f32)> = self.tiles.iter().filter(|(k, t)| k.2 >= LAND && t.item.wards() > 0.0).map(|(k, t)| (center(k.0, k.1), t.item.wards())).collect();
+        let bold = |p: Vec2| fires.iter().all(|f| f.0.distance(p) > f.1);
+        let mut prey = vec![Prey { who: self.who, at: isle.to(me), h: self.pos.y + DECK_Y, ashore: self.ashore && bold(isle.to(me)), swims: self.swimming }];
+        prey.extend(self.net.folk.iter().filter(|f| f.who != self.who).map(|f| Prey { who: f.who, at: isle.to(f.pos.xz()), h: f.pos.y + DECK_Y, ashore: f.ashore && bold(isle.to(f.pos.xz())), swims: f.swims }));
         let bites = isle.step_beasts(dt, &prey, night, &mut self.rng);
         isle.step_poses(dt);
         for p in &mut isle.props { p.shake = (p.shake - dt * 3.0).max(0.0); }
         isle.props.retain(|p| p.hp > 0 || p.shake > 0.0);
         for (who, b) in bites { if who == self.who { self.wound(b); } else { self.net.hits.push((who, b)); } }
         self.land();
-        if !self.near_told && off < 62.0 {
+        if !self.near_told && off < isle_near {
             self.near_told = true;
             if !self.anchored { self.event("near", "Land close by. Drop anchor to go ashore."); }
         }
@@ -1567,21 +1655,22 @@ impl World {
         let (name, cell) = (isle.name.clone(), isle.cell);
         let first = self.ashore && !isle.found;
         if first { isle.found = true; }
-        if first { self.known.insert(cell, 3); self.event("land", name); }
+        let big = isle.biome.big();
+        if first { self.known.insert(cell, 3); self.event("land", name); if big { self.event("sight", "Plenty of level ground. Open Build to make a camp here."); } }
         if self.trading && !self.isle.as_ref().is_some_and(|i| i.props.iter().any(|p| p.kind == PropKind::Trader && p.pos.xz().distance(i.to(me)) < 5.0)) { self.trading = false; }
     }
     fn step_stations(&mut self, dt: f32) {
         for b in &mut self.bolts { b.t += dt * 2.2; }
         self.bolts.retain(|b| b.t < 1.0);
         // Nets scoop up whatever drifts into them.
-        let nets: Vec<Vec2> = self.edges.iter().filter(|(_, k)| **k == EdgeKind::Net).map(|(e, _)| edge_mid(e)).collect();
+        let nets: Vec<Vec2> = self.edges.iter().filter(|(e, k)| **k == EdgeKind::Net && e.2 == 0).map(|(e, _)| edge_mid(e)).collect();
         if let Some(n) = self.salvage.iter().position(|s| !s.held && s.stack.is_none() && nets.iter().any(|m| m.distance(s.pos.xz()) < 1.9)) {
             let s = self.salvage.remove(n);
             self.collect(s.kind);
         }
         // Flare towers fire on rays by themselves. `grow` is their reload.
         let mut shots = vec![];
-        for (k, t) in self.tiles.iter_mut().filter(|(_, t)| t.item == Item::Flare) {
+        for (k, t) in self.tiles.iter_mut().filter(|(k, t)| t.item == Item::Flare && k.2 < LAND) {
             t.grow = (t.grow + dt / 7.0).min(1.0);
             if t.grow < 1.0 { continue; }
             let c = center(k.0, k.1);
@@ -1618,7 +1707,7 @@ impl World {
         if self.grounded {
             self.bob += to.distance(from) * 2.2;
             self.stride += to.distance(from);
-            if self.stride > 1.5 { self.stride = 0.0; self.event(if self.ashore { "foot_sand" } else { "foot_deck" }, ""); }
+            if self.stride > 1.5 { self.stride = 0.0; self.event(if self.ashore && self.floor_in(true, to, self.pos.y + 0.2).is_none_or(|f| f < self.pos.y - 0.3) { "foot_sand" } else { "foot_deck" }, ""); }
         }
         self.pos.x = to.x;
         self.pos.z = to.y;
@@ -1635,8 +1724,8 @@ impl World {
         }
         // Ladders: walk into one to climb.
         for (e, _) in self.edges.iter().filter(|(_, k)| **k == EdgeKind::Ladder) {
-            let base = e.2 as f32 * LEVEL_H;
-            let v = edge_mid(e) - to;
+            let base = self.floor_y(e.2);
+            let v = self.edge_at(e) - to;
             if v.length() < 0.62 && wish.dot(v.normalize_or_zero()) > 0.35 && self.pos.y > base - 0.3 && self.pos.y < base + LEVEL_H + 0.05 {
                 self.vel.y = 2.7;
                 self.grounded = false;
@@ -1649,10 +1738,10 @@ impl World {
         }
         self.pos.y += self.vel.y * dt;
         // Bump the head on a loft.
-        let (q, r) = hex_at(to);
-        for l in 1..=MAX_LEVEL {
-            let under = l as f32 * LEVEL_H - 0.18;
-            if self.vel.y > 0.0 && self.tiles.contains_key(&(q, r, l)) && self.pos.y < under && self.pos.y + 1.7 > under {
+        for k in self.column(to) {
+            if k.2 == 0 { continue; }
+            let under = self.floor_y(k.2) - 0.18;
+            if self.vel.y > 0.0 && self.tiles.contains_key(&k) && self.pos.y < under && self.pos.y + 1.7 > under {
                 self.pos.y = under - 1.7;
                 self.vel.y = 0.0;
             }
@@ -1673,9 +1762,9 @@ impl World {
             self.grounded = false;
             self.swimming = true;
             if self.pos.y >= swim_y { self.pos.y = swim_y; self.vel.y = self.vel.y.min(0.0); }
-            let bottom = if self.isle.as_ref().is_some_and(|i| i.pos.distance(self.pos.xz()) < SIZE * 0.48) { ground } else { DEEP - 1.0 };
+            let bottom = if self.isle.as_ref().is_some_and(|i| i.pos.distance(self.pos.xz()) < i.half * 0.96) { ground } else { DEEP - 1.0 };
             if self.pos.y < bottom { self.pos.y = bottom; self.vel.y = self.vel.y.max(0.0); }
-            let near = self.isle.as_ref().is_some_and(|i| i.pos.distance(self.pos.xz()) < SIZE * 0.5 + 4.0);
+            let near = self.isle.as_ref().is_some_and(|i| i.pos.distance(self.pos.xz()) < i.half + 4.0);
             let far = self.extent() + 16.0;
             if !near && self.pos.xz().length() > far {
                 let p = self.pos.xz().normalize() * far;
@@ -1683,7 +1772,7 @@ impl World {
                 self.pos.z = p.y;
             }
         }
-        self.ashore = self.grounded && self.floor_at(to, self.pos.y + 0.1).is_none_or(|f| f < self.pos.y - 0.3);
+        self.ashore = self.grounded && self.floor_in(false, to, self.pos.y + 0.1).is_none_or(|f| f < self.pos.y - 0.3);
         if self.ashore {
             self.moor();
         }
@@ -1704,7 +1793,7 @@ impl World {
             if let Some(isle) = &mut self.isle {
                 let l = isle.to(me.xz());
                 air = isle.props.iter().any(|p| matches!(p.kind, PropKind::AirVent | PropKind::Bell) && p.pos.xz().distance(l) < 1.7 && me.y + DECK_Y < p.pos.y + if p.kind == PropKind::Bell { 4.0 } else { 40.0 });
-                if !isle.dived && me.y < -4.0 && l.length() < 58.0 { isle.dived = true; deep = Some(isle.deep.name()); }
+                if !isle.dived && me.y < -4.0 && l.length() < isle.half - 2.0 { isle.dived = true; deep = Some(isle.deep.name()); }
             }
             if air { self.breath = (self.breath + dt * 22.0).min(self.max_breath()); }
             if let Some(d) = deep { self.event("deep", d); }
@@ -1823,7 +1912,7 @@ impl World {
             // Keep to the side the island is not on.
             let side = match &self.isle { Some(i) if i.pos.x > 0.0 => -1.0, Some(_) => 1.0, None => if self.rng.f() < 0.5 { -1.0 } else { 1.0 } };
             let spot = vec2(side * 20.0, -115.0);
-            if self.isle.as_ref().is_none_or(|i| i.pos.distance(spot) > 85.0) && self.pool.is_none() { self.spawn_stack(-115.0, side); }
+            if self.isle.as_ref().is_none_or(|i| i.pos.distance(spot) > i.half + 25.0) && self.pool.is_none() { self.spawn_stack(-115.0, side); }
         }
         self.stacks.retain(|s| s.pos.length() < 150.0);
         let live: Vec<u32> = self.stacks.iter().map(|s| s.id).collect();
@@ -1859,8 +1948,8 @@ impl World {
         }
     }
     pub fn warded(&self, p: Vec2) -> bool {
-        self.tiles.iter().any(|(k, t)| {
-            let reach = match t.item { Item::Lantern => 3.4, Item::ArcLamp if t.grow > 0.5 => 7.5, Item::Heart => [0.0, 1.0, 3.4, 5.6][self.heart], _ => return false };
+        self.tiles.iter().filter(|(k, _)| k.2 < LAND).any(|(k, t)| {
+            let reach = match t.item { Item::Lantern | Item::LampPost | Item::Campfire => 3.4, Item::ArcLamp if t.grow > 0.5 => 7.5, Item::Heart => [0.0, 1.0, 3.4, 5.6][self.heart], _ => return false };
             center(k.0, k.1).distance(p) < reach
         })
     }
@@ -2100,22 +2189,25 @@ impl World {
     }
     fn record(&self) -> Save {
         Save {
-            tiles: self.tiles.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            edges: self.edges.iter().map(|(k, v)| (*k, *v)).collect(),
+            tiles: self.tiles.iter().filter(|(k, _)| k.2 < LAND).map(|(k, v)| (*k, v.clone())).collect(),
+            edges: self.edges.iter().filter(|(k, _)| k.2 < LAND).map(|(k, v)| (*k, *v)).collect(),
             inv: vec![], pods: 0, flasks: 0, pack: self.pack.clone(), kit: self.kit.to_vec(),
             vitals: [self.vigor, self.water, self.food],
             heart: self.heart, time: self.time, quest: self.quest, repelled: self.repelled,
-            glazes: self.glazes.iter().map(|(k, v)| (*k, *v)).collect(), patterns: self.patterns, isles: self.isles, ver: 3, gear: self.gear,
+            glazes: self.glazes.iter().filter(|(k, _)| k.2 < LAND).map(|(k, v)| (*k, *v)).collect(), patterns: self.patterns, isles: self.isles, ver: 4, gear: self.gear,
             seed: self.seed, place: self.place.into(), course: self.course, known: self.known.iter().map(|(c, k)| (*c, *k)).collect(), lit: self.lit.iter().copied().collect(), pearls: self.pearls, extras: self.extras,
-            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned, crew: self.crew(),
+            taken: self.taken.iter().map(|(c, t)| (*c, t.0, t.1.clone())).collect(), mark: self.mark, crowned: self.crowned, crew: self.crew(), camps: self.all_camps(),
         }
     }
     pub fn load(&mut self, s: &str) -> bool {
         let Ok(s) = serde_json::from_str::<Save>(s) else { return false };
         self.net.known = s.crew.iter().take(coop::BUNKS).cloned().collect();
         if !s.tiles.iter().any(|(k, t)| *k == (0, 0, 0) && t.item == Item::Heart) || s.heart > 3 { return false; }
-        self.tiles = s.tiles.into_iter().collect();
-        self.edges = s.edges.into_iter().collect();
+        self.tiles = s.tiles.into_iter().filter(|(k, _)| (0..=MAX_LEVEL + 1).contains(&k.2)).collect();
+        self.edges = s.edges.into_iter().filter(|(k, _)| (0..=MAX_LEVEL + 1).contains(&k.2)).collect();
+        // Engines used to face one way, whatever was asked.
+        if s.ver < 4 { for t in self.tiles.values_mut().filter(|t| t.item == Item::Engine) { t.rot = 11; } }
+        (self.camps, self.camp, self.isle) = (s.camps.into_iter().map(|(c, k)| (c, k.sound())).collect(), None, None);
         self.kit = START;
         for (k, t) in s.kit.iter().enumerate().take(KIT) { self.kit[k] = (*t).clamp(START[k], 3); }
         if s.ver < 3 {
@@ -2128,9 +2220,7 @@ impl World {
         } else { self.pack = s.pack; }
         self.pack.0.retain(|x| (x.0 as usize) < THINGS && x.1 >= 0);
         self.pack.resize(SLOTS[self.kit[PACK] as usize % 3]);
-        for t in self.tiles.values_mut() {
-            if t.item.slots() == 0 { t.bag = None; } else { let b = t.bag.get_or_insert_with(Bag::default); b.0.retain(|x| (x.0 as usize) < THINGS && x.1 >= 0); b.resize(t.item.slots()); }
-        }
+        for t in self.tiles.values_mut() { t.sound(); }
         (self.chest, self.arm, self.ammo) = (None, 0, 0);
         self.shots_out.clear();
         [self.vigor, self.water, self.food] = s.vitals;
@@ -2158,16 +2248,22 @@ impl World {
         if !self.place.is_finite() || !self.course.is_finite() { (self.place, self.course) = (Vec2::ZERO, 0.0); }
         if s.ver < 2 { self.known.clear(); self.first_chart(); if self.quest >= 13 { self.reveal(1); } }
         if s.ver < 3 { self.quest = [0, 1, 2, 3, 4, 5, 7, 8, 10, 11, 13, 14, 16, 18, 19, 20].get(self.quest).copied().unwrap_or(GOALS); }
+        if s.ver < 4 {
+            // Great islands rose where some plain ones were.
+            let seed = self.seed;
+            for (c, _) in chart::landmarks(seed).into_iter().filter(|l| l.1.big()) { self.known.entry(c).or_insert(1); }
+            self.taken.retain(|c, _| !chart::site(seed, *c).is_some_and(|s| s.big()));
+        }
         self.breath = self.max_breath();
         self.undo.clear();
         self.open.clear();
-        self.isle = None;
         self.stacks.clear();
         self.salvage.retain(|s| s.stack.is_none());
         (self.anchored, self.ashore, self.swimming, self.helm, self.sail, self.speed) = (false, false, false, false, 0.0, 0.0);
         self.step_world(0.0);
         // Wait at anchor where land is close.
-        self.anchored = self.isle.as_ref().is_some_and(|i| i.pos.length() < 75.0);
+        self.anchored = self.isle.as_ref().is_some_and(|i| i.pos.length() < i.half + 15.0);
+        self.float_free();
         // Deck (0,1) may be gone, so find somewhere to stand.
         self.pos = vec3(0.0, 0.0, -0.92);
         self.rev += 1;
@@ -2189,7 +2285,7 @@ mod tests {
         /// Exactly these raw materials in the pack, whatever its size.
         fn put(&mut self, n: [i32; 5]) { for (k, n) in n.into_iter().enumerate() { self.pack.0.retain(|s| s.0 != k as u8); self.pack.0.push((k as u8, n)); } self.pack.resize(40); }
         fn raws(&self) -> [i32; 5] { std::array::from_fn(|k| self.stock()[k]) }
-        fn rich(&mut self) { for (k, a) in ABOUT.iter().enumerate() { self.pack.0.push((k as u8, 9 * a.1)); } }
+        pub fn rich(&mut self) { for (k, a) in ABOUT.iter().enumerate() { self.pack.0.push((k as u8, 9 * a.1)); } }
     }
     #[test]
     fn hex_round_trip() {
@@ -2431,12 +2527,13 @@ mod tests {
             let s = chart::site(w.seed, c).unwrap();
             let t0 = w.clock;
             // Sail there, round whatever lies between.
-            while s.at.distance(w.place) > 90.0 {
+            while s.at.distance(w.place) > 90.0 + s.wide() {
                 if !w.helm { w.anchored = false; take_wheel(&mut w); }
                 (w.vigor, w.water, w.food) = (100.0, 100.0, 100.0);
                 w.rays.clear();
                 let mut to = s.at;
-                if let Some(i) = w.isle.as_ref().filter(|i| i.cell != c) { let v = i.at - w.place; let l = v.length(); if l < 130.0 && v.dot(s.at - w.place) > 0.0 { to = i.at + vec2(-v.y, v.x) / l * 100.0; } }
+                let shut = |i: &Site| i.at.distance(w.place) - i.wide();
+                if let Some(i) = chart::around(w.seed, w.place, 1).into_iter().filter(|i| i.cell != c && matches!(i.what, Place::Isle(_))).min_by(|a, b| shut(a).total_cmp(&shut(b))) { let v = i.at - w.place; let l = v.length(); if l < 130.0 + i.wide() && v.dot(s.at - w.place) > 0.0 { to = w.place + vec2(-v.y, v.x) / l * 60.0 + v / l * (l - 100.0 - i.wide()); } }
                 let mut i = steer(&w, to);
                 if w.bump > 0.0 { i.mz = -1.0; }
                 w.step(DT, &i);
@@ -2706,7 +2803,6 @@ mod tests {
         w.interact();
         assert!(w.night() < 0.5 && w.time > 1.0, "{} {}", w.time, w.night());
     }
-    fn at(w: &mut World, k: Key) { let c = center(k.0, k.1); w.pos = vec3(c.x, 0.0, c.y + 1.4); w.yaw = 0.0; w.pitch = -0.4; }
     #[test]
     fn crates_and_crafting() {
         let mut w = bare();
@@ -2767,7 +2863,7 @@ mod tests {
         run(&mut w, 30.0, &Input::default());
         assert!(w.tiles[&(1, 0, 0)].grow == 0.0 && !w.warded(center(DIRS[3].0, DIRS[3].1)));
         w.tiles.insert((DIRS[5].0, DIRS[5].1, 0), Tile::new(Item::Mill));
-        assert_eq!(w.power(), (3.0, 5.0));
+        assert_eq!(w.power(false), (3.0, 5.0));
         run(&mut w, 60.0, &Input::default());
         assert!(w.tiles[&(1, 0, 0)].grow >= 3.0 && w.warded(center(DIRS[3].0, DIRS[3].1)));
         assert!(!w.tiles[&(DIRS[2].0, DIRS[2].1, 0)].bag.as_ref().unwrap().empty(), "the dredge fills the crate");
@@ -2831,7 +2927,7 @@ mod tests {
         (w.tool, w.arm, w.ammo) = (1, CASTERS, 1);
         w.pack.add(Thing::EmberDart as u8, 1);
         w.pack.add(Thing::BellDart as u8, 1);
-        let mut shoot = |w: &mut World| { run(w, 1.0, &Input::default()); run(w, 0.1, &Input { action: true, ..Default::default() }); run(w, 0.8, &Input::default()); };
+        let shoot = |w: &mut World| { run(w, 1.0, &Input::default()); run(w, 0.1, &Input { action: true, ..Default::default() }); run(w, 0.8, &Input::default()); };
         w.pitch = 0.0;
         shoot(&mut w);
         let b = w.isle.as_ref().unwrap().beasts[0].clone();

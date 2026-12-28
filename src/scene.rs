@@ -1,5 +1,5 @@
 //! Turns the simulation into instance lists, lights and a colour palette.
-use crate::island::{Act, Biome, Deep, PropKind, Species, SIZE};
+use crate::island::{Act, Biome, Deep, PropKind, Species};
 use crate::mesh::Id;
 use crate::pose::{pose, Hold, Moves, Task};
 use crate::util::*;
@@ -112,7 +112,8 @@ fn edge_mat(e: &EdgeKey) -> Mat4 {
     let n = dir_vec(e.3 as usize);
     t3(p.x, e.2 as f32 * LEVEL_H, p.y) * ry(n.x.atan2(n.y))
 }
-fn rot_mat(r: u8) -> Mat4 { ry(-(30.0 + 60.0 * r as f32).to_radians()) }
+/// Turns 0 to 5 face the sides of the hex, 6 to 11 the corners between them.
+fn rot_mat(r: u8) -> Mat4 { ry(-(30.0 + 30.0 * steps_of(r) as f32).to_radians()) }
 
 /// `orbit` is an outside camera for the photo mode: yaw, pitch, distance.
 pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate::human::Params)], aspect: f32) -> Scene {
@@ -125,7 +126,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     let turned = ry(course);
     let out = |p: Vec3| turned.transform_point3(p);
     let me_at = out(w.pos);
-    let mood = w.isle.as_ref().map_or(0.0, |i| 1.0 - smooth(34.0, 72.0, i.pos.distance(w.pos.xz())));
+    let mood = w.isle.as_ref().map_or(0.0, |i| 1.0 - smooth(i.half - 26.0, i.half + 12.0, i.pos.distance(w.pos.xz())));
     if let Some(i) = &w.isle {
         let (top, hor, sun, sat) = match i.biome {
             Biome::Shelf => (vec3(1.30, 1.10, 1.04), vec3(1.06, 1.04, 1.10), vec3(0.88, 0.94, 1.02), 0.84),
@@ -135,6 +136,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             Biome::Sporefen => (vec3(0.92, 1.0, 0.92), vec3(0.88, 0.97, 0.90), vec3(0.88, 0.92, 0.84), 0.95),
             Biome::Emberfell => (vec3(1.05, 0.88, 0.80), vec3(0.92, 0.78, 0.70), vec3(0.92, 0.84, 0.76), 0.90),
             Biome::Frostmere => (vec3(1.25, 1.08, 1.02), vec3(1.05, 1.02, 1.06), vec3(0.86, 0.92, 1.00), 0.86),
+            Biome::Redmesa => (vec3(1.08, 0.96, 0.88), vec3(1.10, 0.95, 0.84), vec3(1.08, 0.98, 0.88), 1.02),
+            Biome::Crescent => (vec3(0.94, 1.04, 1.04), vec3(0.96, 1.05, 1.02), vec3(1.02, 1.0, 0.94), 1.05),
             Biome::Saltcrown => (vec3(1.05, 1.0, 0.98), vec3(1.06, 0.97, 0.92), vec3(1.04, 0.97, 0.92), 1.0),
             _ => (Vec3::ONE, Vec3::ONE, Vec3::ONE, 1.0),
         };
@@ -161,15 +164,31 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     let flick = |s: f32| 0.92 + 0.08 * (t * 7.0 + s * 3.0).sin() * (t * 3.1 + s).sin();
     const AMBER: Vec3 = Vec3::new(1.0, 0.52, 0.18);
 
+    // Camps stand still on their island; everything else rides the raft.
+    let camp = w.isle.as_ref().map_or(Vec2::ZERO, |i| i.at - w.place);
+    let land_y = |l: i32| w.floor_y(l) + DECK_Y - l as f32 * LEVEL_H;
+    let place = |m: Mat4, l: i32| if l >= LAND { t3(camp.x, land_y(l), camp.y) * m } else { raft * m };
     for (k, tile) in &w.tiles {
-        let m = raft * piece_mat(k.0, k.1, k.2);
+        let land = k.2 >= LAND;
+        let flow = w.flow_at(k.2);
+        let m = place(piece_mat(k.0, k.1, k.2), k.2);
         let s = ((k.0 * 37 + k.1 * 91 + k.2 * 13) as f32 * 0.713).sin() * 0.06;
         let glaze = GLAZE[tile.glaze as usize % GLAZES];
         let look = Look { tint: glaze * (1.0 + s), dmg: (1.0 - tile.hp / tile.full()) * 0.85, ..PLAIN };
         let paint = Look { tint: glaze, ..PLAIN };
         let turn = ry((k.0 * 2 + k.1 * 3).rem_euclid(3) as f32 * std::f32::consts::TAU / 3.0);
         main.add(Id::Deck, m * turn, look);
-        main.add(if k.2 == 0 { Id::Float } else { Id::Struts }, m, Look { tint: Vec3::ONE, ..look });
+        if !land || w.tiles.contains_key(&(k.0, k.1, k.2 - 1)) { main.add(if k.2 == 0 { Id::Float } else { Id::Struts }, m, Look { tint: Vec3::ONE, ..look }); }
+        else if let Some(i) = &w.isle {
+            // On the ground: a stone footing, or posts where it falls away.
+            let floor = m.w_axis.y;
+            let c = center(k.0, k.1);
+            let feet: Vec<(Vec2, f32)> = [0, 2, 4].map(|n| { let a = std::f32::consts::TAU * n as f32 / 6.0; let p = vec2(a.cos(), a.sin()) * (R - 0.14); (p, floor - i.local(c + p)) }).to_vec();
+            if feet.iter().any(|f| f.1 > 0.55) {
+                main.add(Id::Struts, m, Look { tint: Vec3::ONE, ..look });
+                for (p, d) in feet { main.add(Id::Post, m * t3(p.x, 0.0, p.y) * Mat4::from_scale(vec3(1.0, d.max(0.2) + 0.25, 1.0)), PLAIN); }
+            } else { main.add(Id::Footing, m, PLAIN); }
+        }
         if tile.plated { main.add(Id::Plating, m, look); }
         match tile.item {
             Item::Heart => {
@@ -235,6 +254,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             }
             Item::Engine => {
                 let on = tile.grow > 0.0;
+                let m = m * rot_mat(tile.rot);
                 main.add(Id::Engine, m, Look { emi: if on { 0.7 + 1.6 * w.sail.max(0.0) * flick(k.1 as f32) } else { 0.05 }, ..paint });
                 let turning = if on { w.speed * 2.2 } else { 0.0 };
                 main.add(Id::Flywheel, m * t3(0.47, 0.62, 0.0) * Mat4::from_rotation_x(-t * turning), paint);
@@ -244,14 +264,50 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             Item::Kiln => { main.add(Id::Kiln, m * rot_mat(tile.rot), Look { emi: flick(k.0 as f32), ..paint }); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.0, 0.5, 0.7)), range: 4.0, col: vec3(1.0, 0.40, 0.12) * 2.2 * flick(k.0 as f32) }); }
             Item::Galley => { main.add(Id::Galley, m * rot_mat(tile.rot), Look { emi: flick(k.1 as f32), ..paint }); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.0, 0.4, 0.7)), range: 3.0, col: vec3(1.0, 0.42, 0.14) * 1.4 }); }
             Item::Mill => { main.add(Id::Mill, m, paint); main.add(Id::MillRotor, m * t3(0.0, 1.05, 0.0) * ry(t * (1.8 + w.storm * 4.0) + k.0 as f32), PLAIN); }
-            Item::Condenser => { main.add(Id::Condenser, m * rot_mat(tile.rot), Look { emi: 0.15 + w.flow * (0.4 + 0.12 * tile.grow), ..paint }); }
-            Item::Hothouse => { main.add(Id::Hothouse, m * rot_mat(tile.rot), Look { emi: 0.10 + w.flow * (0.35 + tile.grow / 6.0), ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.9, 0.0)), range: 3.4, col: vec3(1.0, 0.65, 0.85) * 1.6 * w.flow }); }
-            Item::Dredge => main.add(Id::Dredge, m * rot_mat(tile.rot) * t3(0.0, 0.015 * w.flow * (t * 11.0).sin(), 0.0), paint),
+            Item::Condenser => { main.add(Id::Condenser, m * rot_mat(tile.rot), Look { emi: 0.15 + flow * (0.4 + 0.12 * tile.grow), ..paint }); }
+            Item::Hothouse => { main.add(Id::Hothouse, m * rot_mat(tile.rot), Look { emi: 0.10 + flow * (0.35 + tile.grow / 6.0), ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.9, 0.0)), range: 3.4, col: vec3(1.0, 0.65, 0.85) * 1.6 * flow }); }
+            Item::Dredge => main.add(Id::Dredge, m * rot_mat(tile.rot) * t3(0.0, 0.015 * flow * (t * 11.0).sin(), 0.0), paint),
             Item::ArcLamp => { let on = tile.grow * (0.94 + 0.06 * (t * 21.0).sin()); main.add(Id::ArcLamp, m, Look { emi: 0.05 + on, ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 2.05, 0.0)), range: 13.0, col: vec3(0.72, 0.92, 1.0) * 11.0 * on }); }
             Item::Crate => main.add(Id::Crate, m * rot_mat(tile.rot), paint),
             Item::Hold => main.add(Id::Hold, m * rot_mat(tile.rot), paint),
             Item::Table => main.add(Id::Table, m * rot_mat(tile.rot), paint),
             Item::Fern => main.add(Id::Fern, m, Look { anim: 1.0, phase: k.0 as f32, ..paint }),
+            Item::Campfire => {
+                main.add(Id::Campfire, m * rot_mat(tile.rot), PLAIN);
+                let f = flick(k.0 as f32 * 1.7 + k.1 as f32);
+                for n in 0..7 {
+                    let s = (t * (1.3 + 0.13 * n as f32) + n as f32 * 0.37).fract();
+                    let a = n as f32 * 2.4 + t * 0.6;
+                    main.add(Id::Flame, m * t3(a.cos() * 0.10 * (1.0 - s), 0.12 + 0.42 * s, a.sin() * 0.10 * (1.0 - s)) * ry(a) * Mat4::from_scale(vec3(1.0 - 0.8 * s, 1.0 - 0.35 * s, 1.0 - 0.8 * s) * (0.75 + 0.25 * f)), Look { emi: 2.6 - 1.6 * s, ..PLAIN });
+                }
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.7, 0.0)), range: 9.0, col: vec3(1.0, 0.42, 0.14) * 7.5 * f });
+            }
+            Item::Bed => main.add(Id::Bed, m * rot_mat(tile.rot), paint),
+            Item::Garden => {
+                main.add(Id::Garden, m * rot_mat(tile.rot), paint);
+                let g = 0.18 + 0.52 * tile.grow;
+                for (n, (x, z)) in [(-0.34, -0.40), (0.30, -0.42), (-0.42, 0.02), (0.08, 0.0), (0.46, 0.04), (-0.28, 0.42), (0.32, 0.40)].into_iter().enumerate() {
+                    let pm = m * rot_mat(tile.rot) * t3(x, 0.28, z) * ry(n as f32 * 2.1) * Mat4::from_scale(Vec3::splat(g * (0.9 + 0.2 * ((n * 7 % 5) as f32 / 5.0))));
+                    let look = Look { anim: 1.0, phase: k.0 as f32 * 2.0 + n as f32, ..PLAIN };
+                    main.add(Id::Plant, pm, look);
+                    if tile.grow > 0.6 { main.add(Id::Fruit, pm, Look { emi: smooth(0.6, 1.0, tile.grow), ..look }); }
+                }
+            }
+            Item::Chair => main.add(Id::Chair, m * rot_mat(tile.rot), paint),
+            Item::Shelf => main.add(Id::Shelf, m * rot_mat(tile.rot), paint),
+            Item::LampPost => { let f = flick(k.1 as f32 + 0.5); main.add(Id::LampPost, m * rot_mat(tile.rot), Look { emi: f, ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 2.46, 0.0)), range: 11.0, col: AMBER * 9.0 * f }); }
+            Item::FlowerBed => main.add(Id::FlowerBed, m * rot_mat(tile.rot), Look { anim: 1.0, phase: k.0 as f32, ..PLAIN }),
+            Item::Fountain => {
+                main.add(Id::Fountain, m * rot_mat(tile.rot), PLAIN);
+                for n in 0..18 {
+                    // Drops leap from the top and fall into the bowl; some run over its lip.
+                    let s = (t * 0.9 + n as f32 / 18.0).fract();
+                    let a = n as f32 * 2.4;
+                    let p = if n % 3 == 0 { vec3(a.cos() * (0.42 + 0.14 * s), 1.07 - 0.66 * s * s, a.sin() * (0.42 + 0.14 * s)) } else { vec3(a.cos() * 0.26 * s, 1.30 + 0.62 * s - 0.88 * s * s, a.sin() * 0.26 * s) };
+                    main.add(Id::Bubble, m * Mat4::from_translation(p) * Mat4::from_scale(Vec3::splat(0.030)), Look { tint: vec3(0.9, 1.1, 1.15), ..PLAIN });
+                }
+            }
+            Item::Statue => { main.add(Id::Statue, m * rot_mat(tile.rot), paint); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.42, 2.55, 0.30)), range: 4.5, col: AMBER * 1.8 }); }
             Item::None => {}
         }
         if tile.steel { main.add(Id::Armour, m, paint); }
@@ -259,12 +315,13 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     }
     for (e, k) in &w.edges {
         let look = Look { tint: GLAZE[w.glazes.get(e).copied().unwrap_or(0) as usize % GLAZES], ..PLAIN };
-        let m = raft * edge_fix(w, e, *k);
+        let m = place(edge_fix(w, e, *k), e.2);
         main.add(edge_id(*k), m, look);
         if *k == EdgeKind::Door {
             let a = if w.open.contains(e) { 1.75 } else { 0.0 };
             main.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0) * ry(a), look);
         }
+        if *k == EdgeKind::Gate { main.add(Id::GateLeaf, m * t3(-0.50, 0.03, 0.0) * ry(if w.open.contains(e) { 1.6 } else { 0.0 }), look); }
     }
     if let Some(isle) = &w.isle {
         let o = { let p = isle.at - w.place; vec3(p.x, 0.0, p.y) };
@@ -369,11 +426,13 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             main.add(id, m, living(9.0 + (id_of(c.kind) + 1) as f32, phase, run, c.strike, c.head, c.flash, c.seed, tint));
         }
         // Glowmoths over the greener islands.
-        let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Observatory | Biome::Stair => 10, _ => 0 };
+        // How much further out everything goes round a great island.
+        let wide = isle.half - 60.0;
+        let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Highmeadow => 40, Biome::Crescent => 30, Biome::Observatory | Biome::Stair => 10, _ => 0 };
         for k in 0..moths {
             let f = k as f32;
             let a = f * 2.4 + t * 0.05;
-            let p = vec2(a.cos(), a.sin()) * (4.0 + 20.0 * (f * 0.618).fract()) + vec2((t * 0.8 + f).sin(), (t * 0.63 + f * 1.9).cos()) * 1.6;
+            let p = vec2(a.cos(), a.sin()) * (4.0 + (isle.half - 40.0) * (f * 0.618).fract()) + vec2((t * 0.8 + f).sin(), (t * 0.63 + f * 1.9).cos()) * 1.6;
             let y = isle.local(p).max(0.0) + 1.5 + (t * 1.1 + f * 2.0).sin() * 0.7;
             main.add(Id::Moth, t3(o.x + p.x, y, o.z + p.y) * ry(a * 3.0 + t * 0.5), Look { anim: 6.0, phase: f * 1.7, emi: 1.0, ..PLAIN });
         }
@@ -381,7 +440,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         for k in 0..16 {
             let f = k as f32;
             let a = f * 2.4 + t * 0.012;
-            let p = vec2(a.cos(), a.sin()) * (42.0 + 13.0 * (f * 0.618).fract());
+            let p = vec2(a.cos(), a.sin()) * (42.0 + wide + 13.0 * (f * 0.618).fract());
             let bed = isle.local(p);
             if bed > -4.5 { continue; }
             let y = bed * (0.35 + 0.3 * (f * 0.37).fract()) + (t * 0.35 + f).sin() * 0.6;
@@ -392,12 +451,12 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         let glide = |a: f32, r: f32, y: f32, s: f32| { let p = vec2(a.cos(), a.sin()) * r; t3(o.x + p.x, y.max(isle.local(p) + 0.9), o.z + p.y) * ry(-a + std::f32::consts::PI) * Mat4::from_scale(Vec3::splat(s)) };
         for k in 0..5 {
             let f = k as f32;
-            main.add(Id::Eel, glide(f * 1.26 + t * 0.055, 45.0 + 2.0 * f + 2.0 * (t * 0.3 + f).sin(), -6.5 - f * 0.7, 1.1), Look { anim: 4.0, phase: f * 2.0, ..PLAIN });
+            main.add(Id::Eel, glide(f * 1.26 + t * 0.055, wide + 45.0 + 2.0 * f + 2.0 * (t * 0.3 + f).sin(), -6.5 - f * 0.7, 1.1), Look { anim: 4.0, phase: f * 2.0, ..PLAIN });
         }
-        main.add(Id::Plateback, glide(t * 0.028 + 2.0, 50.0, -5.5 + (t * 0.2).sin() * 0.8, 1.5), Look { anim: 2.0, phase: 1.0, ..PLAIN });
+        main.add(Id::Plateback, glide(t * 0.028 + 2.0, wide + 50.0, -5.5 + (t * 0.2).sin() * 0.8, 1.5), Look { anim: 2.0, phase: 1.0, ..PLAIN });
         if isle.deep == Deep::Kelpwood { for k in 0..18 {
             let f = k as f32;
-            main.add(Id::Fish, glide(f * 0.35 + t * 0.07, 41.0 + (f * 1.7).sin() * 3.0, -4.0 - (f * 0.9).sin(), 0.8), Look { anim: 4.0, phase: f, tint: vec3(1.4, 1.15, 0.6), ..PLAIN });
+            main.add(Id::Fish, glide(f * 0.35 + t * 0.07, wide + 41.0 + (f * 1.7).sin() * 3.0, -4.0 - (f * 0.9).sin(), 0.8), Look { anim: 4.0, phase: f, tint: vec3(1.4, 1.15, 0.6), ..PLAIN });
         }}
         // Reef fish school in slow rings round the shallows.
         for k in 0..42 {
@@ -405,12 +464,15 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             let a = t * 0.10 * if g as i32 % 2 == 0 { 1.0 } else { -1.0 } + g * 1.05 + i * 0.025;
             // Follow the reef edge: the outermost ring where the bed rises past 3 m.
             let dir = vec2(a.cos(), a.sin());
-            let edge = (0..26).map(|n| 50.0 - n as f32).find(|r| isle.local(dir * *r) > -3.0).unwrap_or(30.0);
+            // Only those near the player are worth the search.
+            let on_way = me_at.xz() - o.xz();
+            if wide > 0.0 && (on_way.length() < 20.0 || on_way.normalize_or_zero().dot(dir) < 0.75) { continue; }
+            let edge = (0..26 + wide as i32).map(|n| 50.0 + wide - n as f32).find(|r| isle.local(dir * *r) > -3.0).unwrap_or(30.0);
             let over = (isle.local(dir * edge) + 3.0) / (isle.local(dir * edge) - isle.local(dir * (edge + 1.0))).max(0.05);
             let r = edge + over.min(1.0) + 1.2 + (t * 0.13 + g * 2.0).sin() + (i * 1.7).sin() * 0.7;
             let p = dir * r;
             let bed = isle.local(p);
-            if bed > -1.4 || r > SIZE * 0.5 { continue; }
+            if bed > -1.4 || r > isle.half { continue; }
             let y = (bed * 0.55 + (t * 0.7 + i * 2.1).sin() * 0.25).min(-0.7);
             let fwd = vec2(-a.sin(), a.cos()) * if g as i32 % 2 == 0 { 1.0 } else { -1.0 };
             if vec2(o.x + p.x, o.z + p.y).distance(me_at.xz()) > 42.0 { continue; }
@@ -423,7 +485,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         for k in 0..9 {
             let f = k as f32;
             let a = t * 0.045 + (f * 0.9).sin() * 0.16 + 3.6 + 0.02 * (t * 2.4 + f).sin();
-            let p = vec2(a.cos(), a.sin()) * (46.0 + (f * 2.1).sin() * 2.2);
+            let p = vec2(a.cos(), a.sin()) * (isle.half - 14.0 + (f * 2.1).sin() * 2.2);
             if (o + p).distance(me_at.xz()) > 42.0 || isle.local(p) > -5.0 { continue; }
             main.add(Id::Squid, t3(o.x + p.x, -3.0 + (f * 1.3).sin() * 0.9 + (t * 0.8 + f).sin() * 0.3, o.y + p.y) * ry((a.sin()).atan2(-a.cos()) ) * Mat4::from_scale(vec3(1.0, 1.0, 1.0 + 0.12 * (t * 2.4 + f).sin()) * 0.9), Look { anim: 4.0, phase: f, emi: 0.7 + pal.night, ..PLAIN });
         }
@@ -675,12 +737,15 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             match g.target {
                 Target::Edge(e) => {
                     let Some(kind) = piece.edge().or_else(|| w.edges.get(&e).copied()) else { continue };
-                    let m = raft * edge_fix(w, &e, kind) * grow;
+                    let at = |m: Mat4| if e.2 >= LAND { t3(camp.x, g.at.y + DECK_Y - e.2 as f32 * LEVEL_H, camp.y) * m } else { raft * m };
+                    let m = at(edge_fix(w, &e, kind)) * grow;
                     ghost.add(edge_id(kind), m, PLAIN);
+                    if kind == EdgeKind::Gate { ghost.add(Id::GateLeaf, m * t3(-0.50, 0.03, 0.0), PLAIN); }
                     if kind == EdgeKind::Door { ghost.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0), PLAIN); }
                 }
                 Target::Tile(k) => {
-                    let m = raft * piece_mat(k.0, k.1, k.2) * grow;
+                    let at = |m: Mat4| if k.2 >= LAND { t3(camp.x, g.at.y + DECK_Y - k.2 as f32 * LEVEL_H, camp.y) * m } else { raft * m };
+                    let m = at(piece_mat(k.0, k.1, k.2)) * grow;
                     let (item, roof, rot) = if on_old {
                         let Some(t) = w.tiles.get(&k) else { continue };
                         let bare = t.item == Item::None || piece == Piece::Glaze;
@@ -689,7 +754,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                     if let Some(r) = roof { ghost.add(roof_id(r), m, PLAIN); }
                     else if piece == Piece::Plating { ghost.add(Id::Plating, m, PLAIN); }
                     else if piece == Piece::Armour { ghost.add(Id::Armour, m, PLAIN); }
-                    else if let Some(i) = item { ghost.add(item_id(i), if matches!(i, Item::Helm | Item::Sail | Item::Engine) { m } else { m * rot_mat(rot) }, PLAIN); extras(&mut ghost, i, m); }
+                    else if let Some(i) = item { ghost.add(item_id(i), if matches!(i, Item::Helm | Item::Sail) { m } else { m * rot_mat(rot) }, PLAIN); extras(&mut ghost, i, if i == Item::Engine { m * rot_mat(rot) } else { m }); }
                     else { ghost.add(Id::Deck, m, PLAIN); if k.2 > 0 && !on_old { ghost.add(Id::Struts, m, PLAIN); } }
                 }
             }
@@ -712,7 +777,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     });
     lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
     lights.truncate(8);
-        let cover = !w.ashore && !w.swimming && { let (q, r) = hex_at(w.pos.xz()); let l = w.level(); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
+        let cover = !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
     Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
 }
 /// What the player's hands are busy with.
@@ -759,6 +824,7 @@ pub fn piece_batch(p: Piece, m: Mat4) -> Batch {
     let mut b = Batch::new(m.w_axis.truncate().xz());
     if let Some(k) = p.edge() {
         b.add(edge_id(k), m, PLAIN);
+        if k == EdgeKind::Gate { b.add(Id::GateLeaf, m * t3(-0.50, 0.03, 0.0), PLAIN); }
         if k == EdgeKind::Door { b.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0), PLAIN); }
     } else if let Some(r) = p.roof() { b.add(roof_id(r), m, PLAIN); }
     else if p == Piece::Plating || p == Piece::Armour { b.add(Id::Deck, m, PLAIN); b.add(if p == Piece::Armour { Id::Armour } else { Id::Plating }, m, PLAIN); }
@@ -770,24 +836,28 @@ fn edge_id(k: EdgeKind) -> Id {
     match k {
         EdgeKind::Rail => Id::Rail, EdgeKind::Wall => Id::Wall, EdgeKind::Porthole => Id::Porthole, EdgeKind::HalfWall => Id::HalfWall, EdgeKind::Arch => Id::Arch,
         EdgeKind::Door => Id::DoorFrame, EdgeKind::Lattice => Id::Lattice, EdgeKind::Ladder => Id::Ladder, EdgeKind::Net => Id::Net, EdgeKind::Bulwark => Id::Bulwark, EdgeKind::Window => Id::Window,
+        EdgeKind::Steps => Id::Steps, EdgeKind::StoneWall => Id::StoneWall, EdgeKind::Picket => Id::Picket, EdgeKind::Gate => Id::GateFrame,
     }
 }
 fn item_id(i: Item) -> Id {
     match i {
         Item::Ramp => Id::Ramp, Item::Still => Id::Still, Item::Planter => Id::Planter, Item::Lantern => Id::Lantern, Item::Hammock => Id::Hammock,
         Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
+        Item::Campfire => Id::Campfire, Item::Bed => Id::Bed, Item::Garden => Id::Garden, Item::Chair => Id::Chair, Item::Shelf => Id::Shelf, Item::LampPost => Id::LampPost, Item::FlowerBed => Id::FlowerBed, Item::Fountain => Id::Fountain, Item::Statue => Id::Statue,
         Item::None | Item::Heart => Id::Deck,
     }
 }
-fn roof_id(r: u8) -> Id { [Id::Canopy, Id::Dome, Id::Roof][r as usize % 3] }
-/// Nets must hang on the open-water side of their edge.
+fn roof_id(r: u8) -> Id { [Id::Canopy, Id::Dome, Id::Roof, Id::Thatch, Id::Steeple][r as usize % 5] }
+/// Nets and steps must be on the open side of their edge.
 fn edge_fix(w: &World, e: &EdgeKey, k: EdgeKind) -> Mat4 {
-    let flip = k == EdgeKind::Net && !w.tiles.contains_key(&(e.0, e.1, e.2));
+    let flip = matches!(k, EdgeKind::Net | EdgeKind::Steps) && !w.tiles.contains_key(&(e.0, e.1, e.2));
     edge_mat(e) * if flip { ry(std::f32::consts::PI) } else { Mat4::IDENTITY }
 }
 /// Moving parts that stand on an item's fixed one.
 fn extras(b: &mut Batch, i: Item, m: Mat4) {
     match i {
+        Item::Campfire => for n in 0..4 { let a = n as f32 * 1.6; b.add(Id::Flame, m * t3(a.cos() * 0.07, 0.14 + 0.07 * n as f32, a.sin() * 0.07) * ry(a), Look { emi: 2.0, ..PLAIN }); },
+        Item::Garden => for (x, z) in [(-0.34, -0.40), (0.30, -0.42), (0.0, 0.0), (-0.28, 0.42), (0.40, 0.36)] { let p = m * t3(x, 0.28, z) * ry(x * 9.0) * Mat4::from_scale(Vec3::splat(0.65)); b.add(Id::Plant, p, PLAIN); b.add(Id::Fruit, p, PLAIN); },
         Item::Spinner => b.add(Id::SpinRotor, m * t3(0.0, 1.65, 0.0), PLAIN),
         Item::Mill => b.add(Id::MillRotor, m * t3(0.0, 1.05, 0.0), PLAIN),
         Item::Helm => b.add(Id::Wheel, m * t3(0.0, 1.00, 0.14) * Mat4::from_rotation_x(-0.42) * Mat4::from_scale(Vec3::splat(0.80)), PLAIN),

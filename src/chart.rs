@@ -1,5 +1,5 @@
 //! Where everything lies. The sea is endless: each cell of a wide grid holds at most one place, worked out from the world's seed.
-use crate::island::{Biome, BIOMES, RELICS};
+use crate::island::{Biome, BIG, BIOMES, RELICS};
 use glam::*;
 
 /// Metres between neighbouring cells of the chart.
@@ -11,6 +11,9 @@ pub enum Place { Isle(Biome), Gyre }
 pub struct Site { pub cell: Cell, pub at: Vec2, pub what: Place, pub seed: u32 }
 impl Site {
     pub fn relic(&self) -> bool { matches!(self.what, Place::Isle(b) if RELICS.contains(&b)) }
+    /// Half its width beyond that of a plain island: great islands are seen from further off.
+    pub fn wide(&self) -> f32 { match self.what { Place::Isle(b) => b.half() - 60.0, Place::Gyre => 0.0 } }
+    pub fn big(&self) -> bool { self.wide() > 0.0 }
     pub fn kind(&self) -> String { match self.what { Place::Isle(b) => format!("{b:?}"), Place::Gyre => "Gyre".into() } }
 }
 fn mix(seed: u32, c: Cell, n: u32) -> u32 {
@@ -29,6 +32,7 @@ pub fn landmarks(seed: u32) -> Vec<(Cell, Biome)> {
     }).collect();
     out.push((ring(0.63, 6.2), Biome::Howl));
     out.push((ring(2.0, 1.0), Biome::Moorage));
+    out.push((ring(4.2, 1.0), Biome::Highmeadow));
     out
 }
 pub fn site(seed: u32, c: Cell) -> Option<Site> {
@@ -42,6 +46,7 @@ pub fn site(seed: u32, c: Cell) -> Option<Site> {
     let roll = u(3);
     let plain = Place::Isle(BIOMES[(mix(seed, c, 4) % 7) as usize]);
     match roll {
+        r if !near && r < 0.24 => put(Place::Isle(BIG[(mix(seed, c, 5) % 3) as usize]), at),
         r if near || r < 0.66 => put(plain, at),
         r if r < 0.76 => put(Place::Gyre, at),
         r if r < 0.83 => put(Place::Isle(Biome::Moorage), at),

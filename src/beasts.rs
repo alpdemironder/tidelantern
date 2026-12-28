@@ -153,7 +153,7 @@ impl Island {
             b.push *= (-dt * 7.0).exp();
             let step = (v.normalize_or_zero() * b.pace.min(v.length() / dt.max(1e-3)) + b.push) * dt;
             let to = b.pos + step;
-            let ok = if wet { self.local(to) < b.y - 0.5 && to.length() < 57.0 } else { let (a, z) = (self.local(to), self.local(b.pos)); a > 0.35 && (a - z).abs() < step.length() * 1.2 + 0.004 };
+            let ok = if wet { self.local(to) < b.y - 0.5 && to.length() < self.half - 3.0 } else { let (a, z) = (self.local(to), self.local(b.pos)); a > 0.35 && (!self.has_deck(to) || self.has_deck(b.pos)) && (a - z).abs() < step.length() * 1.2 + 0.004 };
             if ok { b.walk += b.stride(step.length()); b.pos = to; } else if matches!(b.act, Act::Roam) { b.act = Act::Graze(0.6); } else if matches!(b.act, Act::Lunge(_)) { b.act = Act::Rest(1.0); }
             if wet {
                 let want = match b.act { Act::Chase | Act::Lunge(_) => h + 0.8, _ => -3.6 + (b.pos.x * 0.9).sin() };

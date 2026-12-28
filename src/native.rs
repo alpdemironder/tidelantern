@@ -123,7 +123,7 @@ impl App {
             "set_piece" => g.set_piece(f(0) as usize),
             "set_glaze" => g.set_glaze(f(0) as u8),
             "set_fold" => g.set_fold(f(0) as u8),
-            "rotate" => g.rotate(),
+            "rotate" => g.rotate(b(0)),
             "undo" => g.undo(),
             "pick" => g.pick(),
             "anchor" => g.anchor(),

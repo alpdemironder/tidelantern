@@ -27,6 +27,8 @@ pub struct Renderer {
     shadow: [(glow::Framebuffer, glow::Texture, i32); 2],
     hgt: glow::Texture,
     land: Option<(u32, glow::VertexArray, [glow::Buffer; 2], i32)>,
+    land_v: Vec<f32>,
+    land_cut: u32,
     humans: [Option<(glow::VertexArray, [glow::Buffer; 2], i32)>; 5],
     t: HashMap<&'static str, Target>,
     size: (i32, i32),
@@ -157,7 +159,7 @@ impl Renderer {
             let shadow = [cascade([1024, 1536, 2048][quality as usize])?, cascade([768, 1024, 2048][quality as usize])?];
 
             let shore = gl.create_texture()?;
-            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
+            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, land_v: vec![], land_cut: 0, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
             r.make_textures()?;
             Ok(r)
         }
@@ -306,19 +308,20 @@ impl Renderer {
     }
     /// Builds the terrain mesh and height texture when a new island comes up.
     fn update_land(&mut self, w: &World) {
-        use crate::island::{N, SIZE};
+        use crate::island::CELL;
         let id = w.isle.as_ref().map(|i| i.id);
-        if self.land.as_ref().map(|l| l.0) == id { return; }
+        if self.land.as_ref().map(|l| l.0) == id { if let Some(i) = &w.isle { if i.cut != self.land_cut { self.dig(i); } } return; }
         let gl = &self.gl;
         if let Some((_, v, b, _)) = self.land.take() { unsafe { gl.delete_vertex_array(v); for x in b { gl.delete_buffer(x); } } }
         let Some(isle) = &w.isle else { return };
-        let mut v = Vec::with_capacity(N * N * 6);
-        let mut ix: Vec<u32> = vec![];
-        for y in 0..N { for x in 0..N {
-            let p = vec2(x as f32, y as f32) / (N - 1) as f32 * SIZE - SIZE * 0.5;
-            let n = isle.normal(p.clamp(Vec2::splat(-58.5), Vec2::splat(58.5)));
-            v.extend([p.x, isle.h[y * N + x], p.y, n.x, n.y, n.z]);
-            if x + 1 < N && y + 1 < N { let a = (y * N + x) as u32; let n = N as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); }
+        let (nn, half) = (isle.n, isle.half);
+        let mut v = Vec::with_capacity(nn * nn * 6);
+        let mut ix: Vec<u32> = Vec::with_capacity(nn * nn * 6);
+        for y in 0..nn { for x in 0..nn {
+            let p = vec2(x as f32, y as f32) * CELL - half;
+            let n = isle.normal(p.clamp(Vec2::splat(1.5 - half), Vec2::splat(half - 1.5)));
+            v.extend([p.x, isle.h[y * nn + x], p.y, n.x, n.y, n.z]);
+            if x + 1 < nn && y + 1 < nn { let a = (y * nn + x) as u32; let n = nn as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); }
         }}
         unsafe {
             let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
@@ -329,18 +332,56 @@ impl Renderer {
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(ix.as_ptr() as *const u8, ix.len() * 4), glow::STATIC_DRAW);
             for k in 0..2 { gl.enable_vertex_attrib_array(k); gl.vertex_attrib_pointer_f32(k, 3, glow::FLOAT, false, 24, k as i32 * 12); }
             gl.bind_vertex_array(None);
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(self.hgt));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R32F as i32, N as i32, N as i32, 0, glow::RED, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes(&isle.h))));
-            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
             self.land = Some((isle.id, vao, [vb, ib], ix.len() as i32));
         }
+        self.land_v = v;
+        self.land_cut = isle.cut;
+        self.send_heights(isle);
+    }
+    /// Heights for the shaders, and where decks cover the ground.
+    fn send_heights(&self, isle: &crate::island::Island) {
+        use crate::island::CELL;
+        let (gl, nn) = (&self.gl, isle.n);
+        let mut px: Vec<f32> = isle.h.iter().flat_map(|h| [*h, 0.0]).collect();
+        for (c, _) in &isle.decks {
+            let g = ((*c + isle.half) / CELL).round();
+            for dy in -2..=2i32 { for dx in -2..=2i32 {
+                let (x, y) = (g.x as i32 + dx, g.y as i32 + dy);
+                if x < 0 || y < 0 || x >= nn as i32 || y >= nn as i32 || hex_sdf(vec2(x as f32, y as f32) * CELL - isle.half, *c) > 0.22 { continue; }
+                px[(y as usize * nn + x as usize) * 2 + 1] = 1.0;
+            }}
+        }
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.hgt));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RG32F as i32, nn as i32, nn as i32, 0, glow::RG, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes(&px))));
+            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
+        }
+    }
+    /// Somebody built on the island: only the points that moved, and their neighbours, are worked out again.
+    fn dig(&mut self, isle: &crate::island::Island) {
+        use crate::island::CELL;
+        let nn = isle.n;
+        let moved: Vec<usize> = (0..nn * nn).filter(|i| self.land_v[i * 6 + 1] != isle.h[*i]).collect();
+        for i in &moved {
+            let (x, y) = (i % nn, i / nn);
+            for (a, b) in [(x, y), (x.saturating_sub(1), y), (x + 1, y), (x, y.saturating_sub(1)), (x, y + 1)] {
+                if a >= nn || b >= nn { continue; }
+                let k = b * nn + a;
+                let n = isle.normal((vec2(a as f32, b as f32) * CELL - isle.half).clamp(Vec2::splat(1.5 - isle.half), Vec2::splat(isle.half - 1.5)));
+                self.land_v[k * 6 + 1] = isle.h[k];
+                self.land_v[k * 6 + 3..k * 6 + 6].copy_from_slice(&n.to_array());
+            }
+        }
+        if let Some((_, _, b, _)) = &self.land { unsafe { self.gl.bind_vertex_array(None); self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(b[0])); self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&self.land_v), glow::STATIC_DRAW); } }
+        self.land_cut = isle.cut;
+        self.send_heights(isle);
     }
     fn draw_land(&self) {
         if let Some((_, v, _, n)) = &self.land { unsafe { self.gl.bind_vertex_array(Some(*v)); self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0); } }
     }
     fn isle_uniform(&self, p: &'static str, w: &World) {
-        let v = w.isle.as_ref().map_or([0.0; 4], |i| [i.at.x - w.place.x, i.at.y - w.place.y, 1.0, i.biome as i32 as f32]);
+        let v = w.isle.as_ref().map_or([0.0; 4], |i| [i.at.x - w.place.x, i.at.y - w.place.y, i.half, i.biome as i32 as f32]);
         self.f(p, "uIsle", &v);
         self.tex(p, "uHgt", 8, glow::TEXTURE_2D, self.hgt);
     }
