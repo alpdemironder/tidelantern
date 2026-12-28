@@ -25,7 +25,7 @@ impl World {
     pub(super) fn give_all(&mut self, c: &Cost) { for (t, n) in c.iter().enumerate() { if *n > 0 { self.give_id(t as u8, *n); } } }
     pub(super) fn to_crates(&mut self, land: bool, t: u8, mut n: i32) -> i32 {
         // Crates that already hold some come first.
-        for first in [true, false] { for (_, tile) in self.tiles.iter_mut().filter(|(k, _)| (k.2 >= LAND) == land) { if let Some(b) = &mut tile.bag { if n > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) == first { n = b.add(t, n); } } } }
+        for first in [true, false] { for (_, tile) in self.tiles.iter_mut().filter(|(k, t)| (k.2 >= LAND) == land && t.item != Item::DrillRig) { if let Some(b) = &mut tile.bag { if n > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) == first { n = b.add(t, n); } } } }
         n
     }
     fn bag(&mut self, side: usize) -> Option<&mut Bag> { if side == 0 { Some(&mut self.pack) } else { self.tiles.get_mut(&self.chest?)?.bag.as_mut() } }
@@ -62,7 +62,7 @@ impl World {
             let (t, n) = self.pack.0[k];
             if n == 0 || matches!(t, 16..=25) { continue; }
             let mut left = n;
-            for (key, tile) in self.tiles.iter_mut() { if one.is_some_and(|o| o != *key) || (key.2 >= LAND) != land { continue; } if let Some(b) = &mut tile.bag { if left > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) { left = b.add(t, left); } } }
+            for (key, tile) in self.tiles.iter_mut().filter(|t| t.1.item != Item::DrillRig || one == Some(*t.0)) { if one.is_some_and(|o| o != *key) || (key.2 >= LAND) != land { continue; } if let Some(b) = &mut tile.bag { if left > 0 && b.0.iter().any(|s| s.0 == t && s.1 > 0) { left = b.add(t, left); } } }
             self.pack.0[k].1 = left;
             moved += n - left;
         }
@@ -76,6 +76,7 @@ impl World {
         // Food, water, health.
         let (f, w, v, say) = match t as usize {
             16 => (22.0, 0.0, 0.0, "eat"), 17 => (0.0, 32.0, 0.0, "drink"), 18 => (12.0, 0.0, -8.0, "eat"), 19 => (45.0, 0.0, 4.0, "eat"), 20 => (60.0, 30.0, 12.0, "eat"), 21 => (0.0, 0.0, 45.0, "eat"),
+            32 => { if self.set_keg() { self.bag(side).unwrap().0[i].1 -= 1; } return; }
             22..=24 => { self.ammo = t - 22; self.event("feed", format!("Loaded {}s", ABOUT[t as usize].0)); return; }
             _ => return,
         };
@@ -130,6 +131,7 @@ impl World {
         let flows = [false, true].map(|land| { let (made, want) = self.power(land); if want > 0.0 { (made / want).min(1.0) } else { 1.0 } });
         [self.flow, self.flow_land] = flows;
         let mut hauls = vec![];
+        let fed = if self.tiles.values().any(|t| t.item == Item::Smelter) { [false, true].map(|land| self.melts(land).is_some()) } else { [false; 2] };
         for (k, t) in self.tiles.iter_mut() {
             let flow = flows[(k.2 >= LAND) as usize];
             match t.item {
@@ -137,10 +139,13 @@ impl World {
                 Item::Hothouse => t.grow = (t.grow + dt / 34.0 * flow).min(6.0),
                 Item::ArcLamp => t.grow = flow,
                 Item::Dredge => { t.grow = (t.grow + dt / 20.0 * flow).min(1.0); if t.grow >= 1.0 { hauls.push(*k); } }
+                Item::DrillRig if k.2 >= LAND => { t.grow = (t.grow + dt / 14.0 * flow).min(1.0); if t.grow >= 1.0 { hauls.push(*k); } }
+                Item::Smelter => { t.grow = if fed[(k.2 >= LAND) as usize] { (t.grow + dt / 12.0).min(1.0) } else { 0.0 }; if t.grow >= 1.0 { hauls.push(*k); } }
                 _ => {}
             }
         }
         for k in hauls {
+            match self.tiles[&k].item { Item::DrillRig => { self.bore(k); continue; } Item::Smelter => { self.melt(k); continue; } _ => {} }
             if !self.tiles.iter().any(|(k, t)| k.2 < LAND && t.bag.is_some()) { continue; }
             let (t, n) = match self.rng.f() { r if r < 0.26 => (Thing::Copper, 2), r if r < 0.48 => (Thing::Shell, 2), r if r < 0.66 => (Thing::Slate, 1), r if r < 0.84 => (Thing::Glass, 1), r if r < 0.94 => (Thing::Kelp, 2), _ => (Thing::Ember, 1) };
             if self.to_crates(false, t as u8, n) < n { self.tiles.get_mut(&k).unwrap().grow = 0.0; }
@@ -308,7 +313,7 @@ impl World {
             let Some(isle) = &self.isle else { return s.left > 0.0 };
             let at = isle.beasts.iter().position(|b| { let o = isle.out(b.pos); b.act != Act::Buried && miss(vec3(o.x, isle.stand(b) + 0.35 + b.kind.girth() * 0.5, o.y)) < 0.45 + b.kind.girth() * 0.8 });
             if let Some(n) = at { self.hit_beast(n, hit, 0.4, stun, burn); return false; }
-            s.left > 0.0 && isle.height(s.pos.xz()) < s.pos.y
+            s.left > 0.0 && !isle.solid(isle.to(s.pos.xz()).extend(s.pos.y).xzy())
         });
         self.shots_out = shots;
     }
@@ -321,7 +326,7 @@ impl World {
         isle.props.iter().enumerate().filter(|(_, p)| p.hp > 0 && p.kind.cut().is_some()).filter_map(|(n, p)| {
             let v = isle.out(p.pos.xz()) - self.pos.xz();
             let d = l.distance(p.pos.xz()) - p.kind.radius() * p.scale;
-            (d < 2.3 && (p.pos.y - y).abs() < 4.0 && (v.normalize_or_zero().dot(f) > 0.55)).then_some((d, n))
+            (d < 2.3 && (p.pos.y - y).abs() < 4.0 && (v.normalize_or_zero().dot(f) > 0.55) && (isle.dug.bites.is_empty() || !isle.worked(p.pos.xz()) || self.clear(self.eye(), isle.out(p.pos.xz()).extend(p.pos.y - DECK_Y + 0.5).xzy()))).then_some((d, n))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
     }
     pub(super) fn step_cutter(&mut self, press: bool, held: bool) {

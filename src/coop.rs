@@ -16,7 +16,7 @@ const ALL: u8 = 255;
 /// Seconds without a word before a friend counts as gone.
 const SILENT: f32 = 20.0;
 /// What everybody aboard hears of.
-const SHARED: [&str; 23] = ["tune", "bell", "night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
+const SHARED: [&str; 24] = ["boom", "tune", "bell", "night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
 /// What a guest's own game may say; the rest comes from the host.
 const OWN: [&str; 5] = ["foot_deck", "foot_sand", "step", "splash", "draw"];
 
@@ -36,7 +36,7 @@ macro_rules! keeper {
 }
 keeper! {
     pos: Vec3, vel: Vec3, eye_y: f32, yaw: f32, pitch: f32, swimming: bool, grounded: bool, bob: f32, vigor: f32, water: f32, food: f32,
-    pack: Bag, kit: [u8; KIT], chest: Option<Key>, arm: usize, wind_up: f32, ammo: u8, tired: f32, moves: Moves, faced: f32, crushed: f32, full_told: f32,
+    pack: Bag, kit: [u8; KIT], chest: Option<Key>, arm: usize, wind_up: f32, ammo: u8, tired: f32, blows: u8, moves: Moves, faced: f32, crushed: f32, full_told: f32,
     tool: usize, piece: usize, turn: u8, tether: Tether, head: Vec3, head_vel: Vec3, swing: f32, hurt: f32, glaze: u8, fold: u8, free: bool, helm: bool, trading: bool,
     ashore: bool, breath: f32, gear: u8, sprint: f32, undo: Vec<Vec<(Target, Piece)>>, repeat: f32, stride: f32, prev: Input, moved: f32, shots: u32, who: u8,
 }
@@ -116,6 +116,10 @@ pub struct Net {
     raft_frame: u32,
 }
 
+impl Net {
+    /// Something that is told slowly has changed.
+    pub fn stir(&mut self) { self.dirty = true; }
+}
 /// Names are shown to others, so they stay short and plain.
 pub fn plain(s: &str, most: usize) -> String {
     let t: String = s.chars().filter(|c| !c.is_control() && !matches!(*c as u32, 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f | 0xfeff | 0xfff0..=0xffff)).collect();
@@ -340,6 +344,26 @@ impl World {
         if self.net.role == Role::Guest { return vec![]; }
         self.net.mates.iter().map(|m| (m.uid.clone(), stowed(&m.name, &m.body))).chain(self.net.known.iter().cloned()).take(BUNKS).collect()
     }
+    /// Lets one of the crew do something: their body and pack stand in for this player's.
+    pub(super) fn for_mate(&mut self, who: u8, f: impl FnOnce(&mut World)) -> bool {
+        let Some(n) = self.net.mates.iter().position(|m| m.body.who == who) else { return false };
+        let mut m = self.net.mates.remove(n);
+        m.body.swap(self);
+        f(self);
+        m.body.swap(self);
+        self.net.mates.insert(n, m);
+        true
+    }
+    /// Tells the crew of a stroke in the ground.
+    pub(super) fn tell_dug(&mut self, b: crate::island::dig::Bite) { if self.net.role == Role::Host { self.tell(ALL, "dug", &crate::island::dig::written(&[b])); self.net.dirty = true; } }
+    /// Takes over strokes that were made elsewhere. What is there already is left alone.
+    pub(super) fn dug_too(&mut self, s: &str) {
+        let Some(i) = &mut self.isle else { return };
+        let have: BTreeSet<u64> = i.strokes().iter().map(|b| b.0).collect();
+        let new: Vec<_> = crate::island::dig::read(s).into_iter().filter(|b| !have.contains(&b.0)).collect();
+        i.dig_all(&new);
+        if new.len() == 1 { self.chip(new[0], 9); }
+    }
     /// The transport lost somebody.
     pub fn gone(&mut self, peer: &str) { if self.net.role == Role::Host { if let Some(n) = self.net.mates.iter().position(|m| m.peer == peer) { self.bunk(n); } } }
 }
@@ -436,7 +460,7 @@ impl World {
             let b = &mut m.body;
             // Until the guest has gone where the host put it, its own idea of the place is old.
             if warp == m.warp && pos.abs().max_element() < 600.0 { (b.pos, b.vel, b.swimming, b.grounded, b.ashore) = (pos, vel.clamp(Vec3::splat(-20.0), Vec3::splat(20.0)), swims, grounded, ashore); (b.yaw, b.pitch) = (yaw, pitch.clamp(-1.5, 1.5)); }
-            b.tool = if pick[0] == 3 && b.kit[CUTTER] == 0 { 0 } else { pick[0].min(3) as usize };
+            b.tool = match pick[0] { 3 if b.kit[CUTTER] == 0 => 0, 4 if b.kit[PICK] == 0 => 0, t => t.min(4) as usize };
             b.arm = match pick[1] as usize { GLAIVES if b.kit[GLAIVE] > 0 => GLAIVES, CASTERS if b.kit[CASTER] > 0 => CASTERS, _ => LANCES };
             b.piece = (pick[2] as usize).min(PIECES.len() - 1);
             b.turn = pick[3] % 24;
@@ -469,6 +493,7 @@ impl World {
         (s.pack, s.kit, s.vitals, s.time, s.place, s.course, s.crew, s.isles) = (Bag::default(), vec![], [0.0; 3], 0.0, [0.0; 2], 0.0, vec![], 0);
         // Only the camp in sight matters to them.
         s.camps.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
+        s.mined.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
         for (_, c) in &mut s.camps { c.seen = 0.0; }
         for (_, t) in s.tiles.iter_mut().chain(s.camps.iter_mut().flat_map(|c| &mut c.1.tiles)) { t.hp = t.hp.ceil(); t.grow = (t.grow * 20.0).floor() / 20.0; }
         let crew: Vec<Value> = std::iter::once(json!([0, 0, self.net.name, self.net.look, null, self.kit, 0, 0]))
@@ -534,6 +559,8 @@ impl World {
         for s in self.shots_out.iter().take(8) { p.v(s.pos); p.v(s.vel); p.b(s.kind); }
         p.b(self.bolts.len().min(4) as u8);
         for b in self.bolts.iter().take(4) { p.v(b.from); p.v(b.to); p.u(b.t, 1.0); }
+        p.b(self.kegs.len().min(4) as u8);
+        for k in self.kegs.iter().take(4) { p.v(k.pos); p.u(k.left, FUSE); }
         to64(&p.0)
     }
     /// What to publish now, as a JSON object of at most 4 kB. Call about ten times a second.
@@ -581,7 +608,7 @@ impl World {
                 let mut room = 700usize;
                 let ev: Vec<Value> = self.net.events.iter().take_while(|e| { let l = e.2.len() + e.3.len() + 20; let ok = room >= l; room = room.saturating_sub(l); ok }).map(|e| json!([e.0, e.1, e.2, e.3])).collect();
                 let fast = self.fast();
-                json!({ "h": 2, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
+                json!({ "h": 3, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
             }
         }
     }
@@ -589,7 +616,7 @@ impl World {
     pub fn hear(&mut self, peer: &str, message: &str) {
         if message.len() > 16384 { return; }
         let Ok(v) = serde_json::from_str::<Value>(message) else { return };
-        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 2 { self.hear_host(&v) } else if v["h"] == 1 && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
+        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 3 { self.hear_host(&v) } else if v["h"].is_u64() && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
     }
 }
 const ACTS: [Act; 16] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift];
@@ -648,6 +675,9 @@ impl World {
         for b in &mut self.bolts { b.t += dt * 2.2; }
         self.bolts.retain(|b| b.t < 1.0);
         for s in &mut self.shots_out { s.vel.y -= 5.0 * dt; s.pos += s.vel * dt; }
+        for k in &mut self.kegs { k.left = (k.left - dt).max(0.0); }
+        self.step_lifts(dt);
+        self.step_chips(dt);
         for s in &mut self.salvage { if s.stack.is_none() && !s.held { s.rot += dt * 0.12; } }
         for m in &mut self.net.mates { m.body.swing = (m.body.swing - dt * 2.6).max(0.0); m.shown.aim(dt, &m.body); }
     }
@@ -669,6 +699,7 @@ impl World {
             self.net.seq = seq;
             if who != ALL && who != self.who { continue; }
             let (kind, text) = (plain(e[2].as_str().unwrap_or(""), 16), e[3].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect());
+            if kind == "dug" { self.dug_too(e[3].as_str().unwrap_or("")); continue; }
             if kind == "chip" || kind == "hit" { self.swing = self.swing.max(0.6); }
             self.events.push(Event { kind: kind.into(), text });
         }
@@ -722,6 +753,8 @@ impl World {
         self.glazes = s.glazes.into_iter().collect();
         self.loose = s.loose.into_iter().filter(|(l, p)| *l < 0 && p.iter().all(|x| x.is_finite())).collect();
         self.camps = s.camps.into_iter().map(|(c, k)| (c, k.sound())).collect();
+        self.mined = s.mined.into_iter().collect();
+        if let Some(t) = self.isle.as_ref().and_then(|i| self.mined.get(&i.cell)).cloned() { self.dug_too(&t); }
         self.camp = None;
         if let Some(c) = self.isle.as_ref().and_then(|i| self.camps.remove(&i.cell)) {
             self.camp = c.ground;
@@ -789,7 +822,7 @@ impl World {
             } else if let Some(x) = self.net.mates.iter_mut().find(|x| x.body.who == who) {
                 let b = &mut x.body;
                 (b.pos, b.vel, b.yaw, b.pitch, b.swimming, b.grounded, b.ashore, b.helm) = (pos, vel, yaw, pitch, swims, grounded, ashore, helm);
-                (b.tool, b.arm, b.tether, b.head) = ((hands / 4).min(3) as usize, (hands % 4).min(2) as usize, tether, head);
+                (b.tool, b.arm, b.tether, b.head) = ((hands / 4).min(4) as usize, (hands % 4).min(2) as usize, tether, head);
                 (b.swing, b.wind_up) = (b.swing.max(m[0]), m[1]);
             }
         }
@@ -845,6 +878,7 @@ impl World {
         }
         self.shots_out = (0..e.b().min(12)).map(|_| Shot { pos: e.v(), vel: e.v(), kind: e.b() % 3, left: 1.0 }).collect();
         self.bolts = (0..e.b().min(8)).map(|_| Bolt { from: e.v(), to: e.v(), t: e.u(1.0) }).collect();
+        self.kegs = (0..e.b().min(8)).map(|_| Keg { pos: e.v(), left: e.u(FUSE), by: 0 }).collect();
     }
 }
 
@@ -971,6 +1005,52 @@ mod tests {
         p.guests[0].act(Act::Turn, [0; 5]);
         p.run(1.5, &still(), &[]);
         assert_eq!((p.host.tiles[&k].rot, p.guests[1].tiles[&k].rot), (rot_from(1), rot_from(1)));
+    }
+    #[test]
+    fn a_tunnel_is_the_same_for_everybody() {
+        for lose in [0, 3] {
+            let mut p = Party::new(2);
+            let mut land = crate::world::camp::tests::settler(Biome::Highmeadow);
+            land.host("Ada", "");
+            let at = land.pos;
+            p.host = land;
+            p.guests = (0..2).map(|k| World::visit(&format!("Guest {k}"), "abc", &format!("id{k}"), 100 + k as u32)).collect();
+            p.run(2.0, &still(), &[]);
+            let k = p.host.net.mates.iter().position(|m| m.token == 100).unwrap();
+            p.host.net.mates[k].body.kit[PICK] = 2;
+            p.host.net.dirty = true;
+            p.run(1.0, &still(), &[]);
+            assert_eq!(p.guests[0].kit[PICK], 2);
+            p.lose = lose;
+            let g = &mut p.guests[0];
+            (g.pos, g.ashore, g.grounded) = (at, true, true);
+            (g.tool, g.pitch, g.yaw) = (4, -0.45, 0.0);
+            p.run(16.0, &still(), &[Input { action: true, mz: 0.35, ..still() }]);
+            p.guests[0].pitch = 0.0;
+            p.run(12.0, &still(), &[Input { action: true, mz: 0.35, ..still() }]);
+            p.run(3.0, &still(), &[]);
+            let set = |w: &World| { let mut v: Vec<u64> = w.isle.as_ref().unwrap().strokes().iter().map(|b| b.0).collect(); v.sort(); v };
+            let n = set(&p.host).len();
+            assert!(n > 20, "{n} strokes");
+            for g in &p.guests { assert!(set(g) == set(&p.host), "lose {lose}: {} against {n}", set(g).len()); }
+            assert!(p.guests[0].below() && p.guests[0].pack.has(Thing::Slate) > 2 && p.host.pack.has(Thing::Slate) == p.guests[1].pack.has(Thing::Slate).max(p.host.pack.has(Thing::Slate)));
+            // Somebody who comes later finds it dug.
+            p.guests[1] = World::visit("Cy", "abc", "id9", 900);
+            p.run(6.0, &still(), &[]);
+            assert!(set(&p.guests[1]) == set(&p.host), "{} against {n}", set(&p.guests[1]).len());
+            // A keg is seen by all, and goes off once.
+            let k = p.host.net.mates.iter().position(|m| m.token == 100).unwrap();
+            p.host.net.mates[k].body.pack.0[15] = (Thing::Charge as u8, 1);
+            p.host.net.dirty = true;
+            p.run(2.0, &still(), &[]);
+            p.guests[0].act(Act::Use, [0, 15, 0, 0, 0]);
+            p.run(1.5, &still(), &[]);
+            assert_eq!((p.host.kegs.len(), p.guests[0].kegs.len(), p.guests[1].kegs.len()), (1, 1, 1));
+            p.run(5.0, &still(), &[]);
+            assert!(p.host.kegs.is_empty() && p.guests[0].kegs.is_empty());
+            for g in &p.guests { assert!(set(g).len() == n + 1 && set(g) == set(&p.host)); }
+            assert!(p.guests[0].vigor < 75.0, "it hurts: {}", p.guests[0].vigor);
+        }
     }
     #[test]
     fn a_guest_steers_and_everyone_moves() {

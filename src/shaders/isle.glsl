@@ -1,5 +1,5 @@
 // Terrain height field of the island in view. uIsle = centre x, z, half its width (0: none), biome.
-// The second channel is 1 where a deck covers the ground.
+// The second channel is 1 where nothing grows (under decks, in pits), and 2 more where digging went into dry land.
 uniform highp sampler2D uHgt; uniform vec4 uIsle;
 float isleH(vec2 w){
   vec2 g=(w-uIsle.xy+uIsle.z)/.75; if(uIsle.z<.5||any(lessThan(g,vec2(0)))||any(greaterThanEqual(g,vec2(uIsle.z*2./.75)))) return -22.;

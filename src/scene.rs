@@ -315,6 +315,22 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 }
             }
             Item::Statue => { main.add(Id::Statue, m * rot_mat(tile.rot), paint); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.42, 2.55, 0.30)), range: 4.5, col: AMBER * 1.8 }); }
+            Item::Winch => {
+                main.add(Id::Winch, m * rot_mat(tile.rot), paint);
+                main.add(Id::Platform, m * t3(0.0, 0.07 - tile.grow, 0.0), PLAIN);
+                main.add(Id::Rope, m * t3(0.0, 2.50 - tile.grow, 0.0) * Mat4::from_scale(vec3(1.0, 0.56 + tile.grow, 1.0)), PLAIN);
+            }
+            Item::DrillRig => {
+                let on = if flow > 0.05 { 1.0 } else { 0.0 };
+                main.add(Id::DrillRig, m * rot_mat(tile.rot) * t3(0.0, 0.006 * on * (t * 31.0).sin(), 0.0), Look { emi: 0.3 + flow, ..paint });
+                main.add(Id::DrillBit, m * t3(0.0, -0.10 + 0.10 * on * (t * 1.1).sin(), 0.0) * ry(t * 7.0 * on), PLAIN);
+            }
+            Item::Cart => { let m = m * rot_mat(tile.rot); main.add(Id::Cart, m, paint); if tile.bag.as_ref().is_some_and(|b| !b.empty()) { main.add(Id::CartLoad, m, PLAIN); } }
+            Item::Smelter => {
+                let (hot, f) = (if tile.grow > 0.0 { 1.0 } else { 0.3 }, flick(k.2 as f32));
+                main.add(Id::Smelter, m * rot_mat(tile.rot), Look { emi: hot * f, ..paint });
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.5, 0.75)), range: 6.0, col: vec3(1.0, 0.42, 0.14) * 5.0 * hot * f });
+            }
             Item::None => {}
             _ => {
                 let m = m * rot_mat(tile.rot);
@@ -326,7 +342,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 let glow = match tile.item {
                     Item::Candles => Some((vec3(0.0, 0.30, 0.0), 4.5, AMBER * 2.6 * f)), Item::Desk => Some((vec3(0.46, 1.0, -0.1), 3.0, AMBER * 1.2 * f)), Item::WallLamp => Some((vec3(0.0, 0.1, 0.30), 7.0, AMBER * 4.6 * f)),
                     Item::StoneLamp => Some((vec3(0.0, 0.95, 0.0), 7.0, AMBER * 4.8 * f)), Item::Brazier => Some((vec3(0.0, 1.1, 0.0), 9.0, vec3(1.0, 0.42, 0.14) * 7.5 * f)), Item::Fireplace => Some((vec3(0.0, 0.55, 0.45), 8.0, vec3(1.0, 0.42, 0.14) * 6.0 * f)),
-                    Item::StringLights => Some((vec3(0.0, 1.7, 0.0), 8.0, vec3(1.0, 0.72, 0.42) * 5.0)), Item::FishTank => Some((vec3(0.0, 0.3, 0.2), 2.6, vec3(0.2, 0.8, 0.9) * 0.9)), _ => None,
+                    Item::MineLamp => Some((vec3(0.0, 1.5, 0.22), 9.0, vec3(1.0, 0.70, 0.38) * 5.6 * f)), Item::StringLights => Some((vec3(0.0, 1.7, 0.0), 8.0, vec3(1.0, 0.72, 0.42) * 5.0)), Item::FishTank => Some((vec3(0.0, 0.3, 0.2), 2.6, vec3(0.2, 0.8, 0.9) * 0.9)), _ => None,
                 };
                 if let Some((p, range, col)) = glow { lights.push(Light { pos: m.transform_point3(p), range, col }); }
             }
@@ -355,13 +371,17 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 PropKind::Lampweed => Id::Lampweed, PropKind::AirVent => Id::AirVent, PropKind::Clam => Id::Clam, PropKind::Kelp => Id::KelpTree, PropKind::Wreck => if p.pos.y > -4.0 { Id::Hulk } else { Id::Wreck },
                 PropKind::Beacon => Id::Beacon, PropKind::Tower => Id::Tower, PropKind::Rib => Id::Rib, PropKind::Skull => Id::Skull, PropKind::Berg => Id::Berg, PropKind::Trader => Id::Trader, PropKind::Jetty => Id::Jetty, PropKind::Needle => Id::Needle,
                 PropKind::Smoker => Id::Smoker, PropKind::Sponge => Id::Sponge, PropKind::SeaFan => Id::SeaFan, PropKind::Anemone => Id::Anemone, PropKind::Vault => Id::Vault, PropKind::Bell => Id::DiveBell,
+                PropKind::PitProp => Id::PitProp, PropKind::Track => Id::Track, PropKind::Cart => Id::Cart, PropKind::MineLamp => Id::MineLamp,
             };
             let lift = if p.kind == PropKind::Chest { 0.18 } else { 0.0 };
             let size = p.scale * match p.kind { PropKind::Tiles => 1.9, PropKind::Bloom => 1.3, _ => 1.0 } * (1.0 - 0.10 * (p.shake * 18.0).sin().abs() * p.shake);
             let m = Mat4::from_translation(o + p.pos + Vec3::Y * lift) * ry(p.rot) * Mat4::from_scale(Vec3::splat(size));
             let (emi, anim) = match p.kind { PropKind::BellTree => (1.0, 1.0), PropKind::Puffcap | PropKind::Lampweed | PropKind::FanTree | PropKind::RimeTree => (1.0, 1.0), PropKind::Kelp => (0.5, 1.0), PropKind::Smoker | PropKind::Sponge | PropKind::SeaFan => (1.0, 1.0), PropKind::Anemone => (0.8 + pal.night, 1.0), PropKind::Reeds | PropKind::Coral => (0.6 + pal.night, 1.0), PropKind::GlassNode => (0.5 + pal.night * 1.4, 0.0), PropKind::Beacon => (if w.lit.contains(&isle.cell) { 3.0 } else { 0.12 }, 0.0), PropKind::Needle => (if w.crowned { 3.4 } else { 0.25 + 0.2 * (t * 1.3).sin() }, 0.0), _ => (0.9, 0.0) };
             // Under water nothing is seen past the haze.
-            if p.pos.y < -2.5 && (o + p.pos).xz().distance(me_at.xz()) > 42.0 { continue; }
+            let far = (o + p.pos).xz().distance(me_at.xz());
+            if p.pos.y < -2.5 && far > 42.0 { continue; }
+            // Nor what is down a mine, from far off.
+            if far > 24.0 && matches!(p.kind, PropKind::PitProp | PropKind::Track | PropKind::Cart | PropKind::MineLamp | PropKind::Chest) && p.pos.y < isle.land(p.pos.xz()) - 1.5 { continue; }
             // The Tollkeeper breathes, and turns to whoever comes near.
             let m = if p.kind == PropKind::Trader { let v = me_at.xz() - (o + p.pos).xz(); let a = if v.length() < 14.0 { v.x.atan2(v.y) + std::f32::consts::PI } else { p.rot }; Mat4::from_translation(o + p.pos) * ry(a) * Mat4::from_scale(vec3(1.0, 1.0 + 0.012 * (t * 1.6).sin(), 1.0)) } else { m };
             main.add(id, m, Look { emi, anim, phase: n as f32 * 1.3, tint: Vec3::splat(0.92 + 0.16 * ((n * 37 % 17) as f32 / 17.0)) * if p.kind == PropKind::Coral { [vec3(3.4, 0.75, 0.7), vec3(2.0, 0.7, 2.6), vec3(3.2, 1.5, 0.5), vec3(0.8, 1.1, 2.4)][n / 2 % 4] } else { Vec3::ONE }, ..PLAIN });
@@ -382,6 +402,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 PropKind::Vault => Some((1.3, 6.0, vec3(0.3, 1.0, 0.8) * 1.6)),
                 PropKind::Bell => Some((1.5, 8.0, vec3(1.0, 0.78, 0.45) * 3.4)),
                 PropKind::Stone => Some((1.6, 7.0, vec3(0.25, 1.0, 0.8) * 2.2)),
+                PropKind::MineLamp => Some((1.5, 9.0, vec3(1.0, 0.66, 0.34) * 5.0 * flick(n as f32))),
                 _ => None,
             };
             if p.kind == PropKind::Smoker {
@@ -396,6 +417,15 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 }
             }
             if let Some((y, range, col)) = glow { lights.push(Light { pos: o + p.pos + Vec3::Y * y, range, col }); }
+        }
+        // Ore that shows in the walls, what burns, and what flies about.
+        for (n, l) in isle.lumps.iter().enumerate().filter(|l| l.1.live && l.1.seen && (o + l.1.at).distance(me_at) < 26.0) {
+            use crate::island::Ore;
+            let (id, tint, emi) = match l.ore {
+                Ore::Copper => (Id::Nugget, vec3(1.7, 0.85, 0.45), 0.0), Ore::Iron => (Id::Nugget, vec3(0.95, 0.55, 0.38), 0.0), Ore::Coal => (Id::Nugget, vec3(0.10, 0.10, 0.12), 0.0), Ore::Moon => (Id::Nugget, vec3(1.35, 1.6, 1.9), 0.0),
+                Ore::Gem => (Id::Shard, vec3(0.35, 1.5, 1.2), 1.0), Ore::Ember => (Id::Shard, vec3(1.9, 0.55, 0.18), 1.4), Ore::Glass => (Id::Shard, vec3(1.0, 1.15, 1.25), 0.35),
+            };
+            main.add(id, Mat4::from_translation(o + l.at) * ry(n as f32 * 2.4) * Mat4::from_rotation_x(n as f32 * 1.1) * Mat4::from_scale(Vec3::splat(l.size)), Look { tint, emi, ..PLAIN });
         }
         for (c, dead) in isle.beasts.iter().map(|b| (b, 0.0)).chain(isle.fallen.iter().map(|f| (&f.0, f.1 + 1e-4))) {
             let up = isle.normal(c.pos);
@@ -588,6 +618,14 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.3, 0.0)), range: 7.0, col: vec3(1.0, 0.30, 0.14) * 3.0 * (0.4 + pal.night) });
         }
     }
+    for k in &w.kegs {
+        let (p, f) = (out(k.pos) + Vec3::Y * DECK_Y, (t * (6.0 + 22.0 * (1.0 - k.left / FUSE))).sin() * 0.5 + 0.5);
+        main.add(Id::Keg, Mat4::from_translation(p), PLAIN);
+        let tip = p + vec3(0.06, 0.48, 0.0);
+        main.add(Id::Ember, Mat4::from_translation(tip) * ry(t * 9.0) * Mat4::from_scale(Vec3::splat(0.10 + 0.08 * f)), Look { emi: 3.0, ..PLAIN });
+        lights.push(Light { pos: tip + Vec3::Y * 0.2, range: 5.0, col: vec3(1.0, 0.45, 0.14) * (1.0 + 4.0 * f) });
+    }
+    for (n, c) in w.chips.iter().enumerate() { main.add(Id::Chip, Mat4::from_translation(out(c.pos) + Vec3::Y * DECK_Y) * Mat4::from_rotation_x(t * 7.0 + n as f32) * ry(n as f32) * Mat4::from_scale(Vec3::splat(c.size * (c.left * 3.0).min(1.0))), Look { tint: c.tint, ..PLAIN }); }
     let yaw = w.yaw + w.course;
 
     // Camera rides the raft unless swimming.
@@ -621,8 +659,14 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     };
     let cam = if from == Cam::Shoulder {
         let mut c = cam + rot * vec3(0.42, 0.18, 2.7);
-        if let Some(i) = &w.isle { c.y = c.y.max(i.local(c.xz() + w.place - i.at) + 0.25); }
-        if !w.swimming { c.y = c.y.max(h(c.x, c.z) + 0.25); }
+        if let Some(i) = &w.isle {
+            let l = |p: Vec3| (p.xz() + w.place - i.at).extend(p.y).xzy();
+            // Under the ground it keeps to the tunnel.
+            let deep = i.land(l(cam).xz()) > cam.y + 0.1;
+            if deep { let free = (1..=18).take_while(|k| { let q = cam.lerp(c, *k as f32 / 18.0); !i.solid(l(q)) && !i.solid(l(q) + Vec3::Y * 0.2) && !i.solid(l(q) - Vec3::Y * 0.2) }).count(); c = cam.lerp(c, (free as f32 - 1.0).max(0.0) / 18.0); }
+            else { c.y = c.y.max(i.local(l(c).xz()) + 0.25); }
+        }
+        if !w.swimming && !w.dry(w.pos.xz()) { c.y = c.y.max(h(c.x, c.z) + 0.25); }
         c
     } else { cam };
     let fov = if studio { fov } else if aspect < 1.0 { fov * 1.12 } else { fov } + if studio { 0.0 } else { 0.10 * w.sprint };
@@ -679,7 +723,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     // Shake when hurt or when thunder lands.
     let k = (w.hurt * 0.5 + w.flash * 0.25) * orbit.is_none() as i32 as f32;
     let rot = rot * Quat::from_rotation_z((t * 41.0).sin() * 0.012 * k) * Quat::from_rotation_x((t * 53.0).sin() * 0.010 * k);
-    let under = cam.y < h(cam.x, cam.z) - 0.02 && w.isle.as_ref().is_none_or(|i| i.local(cam.xz() + w.place - i.at) < 0.0);
+    let under = cam.y < h(cam.x, cam.z) - 0.02 && w.isle.as_ref().is_none_or(|i| i.land(cam.xz() + w.place - i.at) < 0.0);
     let world = Mat4::from_rotation_translation(rot, cam);
     let view = world.inverse();
     let clip = Mat4::perspective_rh(fov, aspect, 0.1, 1000.0) * view;
@@ -740,6 +784,17 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 held.add(Id::Cutter, m, Look { tint: tier(w.kit[crate::items::CUTTER].max(1) - 1), ..PLAIN });
                 held.add(Id::Glove, m * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2), PLAIN);
             }
+            4 if w.kit[crate::items::PICK] > 2 => {
+                let on = w.swing.min(1.0);
+                let m = base * t3(-0.05 + 0.004 * (t * 83.0).sin() * on, 0.03 + 0.004 * (t * 97.0).sin() * on, 0.03 - 0.05 * on) * ry(0.08) * Mat4::from_rotation_x(0.03);
+                held.add(Id::DrillGun, m * Mat4::from_rotation_z(0.0), Look { emi: 0.7 + 1.6 * on, ..PLAIN });
+                held.add(Id::Glove, m * t3(0.0, -0.18, 0.16) * Mat4::from_rotation_x(1.2), PLAIN);
+            }
+            4 => {
+                let m = base * t3(0.0 - 0.14 * punch, 0.0 + 0.12 * punch, 0.05 - 0.24 * punch) * Mat4::from_rotation_x(0.22 - 1.25 * punch) * Mat4::from_rotation_z(0.16 + 0.12 * punch);
+                held.add(Id::Pick, m, Look { tint: head_of(w.kit[crate::items::PICK]), ..PLAIN });
+                held.add(Id::Glove, m * t3(0.0, -0.16, 0.0) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2), PLAIN);
+            }
             _ => {
                 let m = base * t3(0.02, 0.02, 0.04) * Mat4::from_rotation_x(-0.25 - punch * 1.0) * Mat4::from_rotation_z(0.12);
                 held.add(Id::Mallet, m, Look { emi: 1.0 + punch * 4.0, tint: tier(w.kit[crate::items::MALLET] - 1), ..PLAIN });
@@ -781,9 +836,16 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             }
         }
     }
+    // Down a mine everybody has the small lamp on their helmet; a hand lamp is much better.
+    let sunk = |p: Vec3| smooth(1.2, 3.0, w.isle.as_ref().map_or(0.0, |i| i.land(i.to(p.xz())) - DECK_Y - p.y));
+    let deep = if w.swimming { 0.0 } else { sunk(w.pos) };
+    // A lamp held out ahead must not end up inside a wall.
+    let clear = |d: Vec3| if deep <= 0.0 { d } else { w.isle.as_ref().map_or(d, |i| { let l = |p: Vec3| (p.xz() + w.place - i.at).extend(p.y).xzy(); let n = (1..=8).take_while(|k| !i.solid(l(cam + d * (*k as f32 / 8.0 + 0.1)))).count(); d * ((n as f32 - 2.0).max(0.0) / 8.0) }) };
+    if deep > 0.0 && w.kit[crate::items::LAMP] == 0 && (from == Cam::Eyes || from == Cam::Shoulder) { let f = -view.inverse().z_axis.truncate(); lights.push(Light { pos: cam + clear(f * 0.8 + Vec3::Y * 0.2) + Vec3::Y * 0.05, range: 9.0, col: vec3(1.0, 0.86, 0.66) * 2.4 * deep }); }
+    for m in &w.net.mates { let (p, b) = (m.shown.pos, &m.body); if b.ashore && p.distance(w.pos) < 26.0 { let d = sunk(p); if d > 0.0 { lights.push(Light { pos: out(p) + Vec3::Y * (DECK_Y + 1.8), range: 8.0, col: vec3(1.0, 0.86, 0.66) * 2.4 * d }); } } }
     if w.kit[crate::items::LAMP] > 0 && !under && (from == Cam::Eyes || from == Cam::Shoulder) {
-        let dark = pal.night.max(w.storm * 0.5);
-        if dark > 0.15 { let f = -view.inverse().z_axis.truncate(); lights.push(Light { pos: cam + f * 1.6 + Vec3::Y * 0.2, range: 12.0, col: vec3(1.0, 0.80, 0.52) * 4.6 * dark }); }
+        let dark = pal.night.max(w.storm * 0.5).max(deep);
+        if dark > 0.15 { let f = -view.inverse().z_axis.truncate(); lights.push(Light { pos: cam + clear(f * 1.6 + Vec3::Y * 0.2), range: 12.0, col: vec3(1.0, 0.80, 0.52) * 4.6 * dark }); }
     }
     if from == Cam::Eyes && w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 {
         held.add(Id::Sled, world * t3(0.0, -0.30, -0.62) * Mat4::from_scale(Vec3::splat(0.75)), PLAIN);
@@ -798,7 +860,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     });
     lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
     lights.truncate(8);
-        let cover = !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
+        let cover = w.below() || !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
     Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
 }
 /// What the player's hands are busy with.
@@ -807,7 +869,7 @@ fn in_hand(hold: Hold, kit: &[u8; crate::items::KIT]) -> (Option<Id>, Vec3) {
     use crate::items::*;
     match hold {
         Hold::Tether => (Some(Id::Launcher), tier(kit[TETHER].max(1) - 1)), Hold::Glaive => (Some(Id::Glaive), tier(kit[GLAIVE])), Hold::Caster => (Some(Id::Caster), tier(kit[CASTER])), Hold::Lance => (Some(Id::Lance), tier(kit[LANCE].max(1) - 1)),
-        Hold::Cutter => (Some(Id::Cutter), tier(kit[CUTTER].max(1) - 1)), Hold::Mallet => (Some(Id::Mallet), tier(kit[MALLET].max(1) - 1)), Hold::Sled => (Some(Id::Sled), Vec3::ONE), _ => (None, Vec3::ONE),
+        Hold::Cutter => (Some(Id::Cutter), tier(kit[CUTTER].max(1) - 1)), Hold::Mallet => (Some(Id::Mallet), tier(kit[MALLET].max(1) - 1)), Hold::Sled => (Some(Id::Sled), Vec3::ONE), Hold::Pick => (Some(Id::Pick), head_of(kit[PICK])), Hold::Drill => (Some(Id::DrillGun), Vec3::ONE), _ => (None, Vec3::ONE),
     }
 }
 /// A friend, standing where they were last seen.
@@ -820,7 +882,7 @@ fn friend(w: &World, m: &coop::Mate, me: &crate::human::Params, raft: Mat4, turn
     } else {
         (if b.ashore { turned * Mat4::from_translation(s.pos + Vec3::Y * DECK_Y) } else { raft * Mat4::from_translation(s.pos) }) * ry(s.yaw + std::f32::consts::PI) * size
     };
-    let hold = if b.swimming && b.kit[crate::items::SLED] > 0 && s.pos.y < -DECK_Y - 1.35 && b.swing <= 0.0 { Hold::Sled } else if b.helm { Hold::Wheel } else { match (b.tool, b.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, _ => Hold::Mallet } };
+    let hold = if b.swimming && b.kit[crate::items::SLED] > 0 && s.pos.y < -DECK_Y - 1.35 && b.swing <= 0.0 { Hold::Sled } else if b.helm { Hold::Wheel } else { match (b.tool, b.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if b.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
     let back = match hold { Hold::Tether => if let Tether::Charging(c) = b.tether { c } else { 0.0 }, Hold::Lance => b.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
     let task = Task { hold, punch: (b.swing * std::f32::consts::PI).sin(), back, pitch: if hold == Hold::Wheel { s.pitch * 0.4 } else { s.pitch }, t: w.clock + b.who as f32 * 2.7 };
     let j = crate::human::joints(me);
@@ -834,10 +896,12 @@ fn friend(w: &World, m: &coop::Mate, me: &crate::human::Params, raft: Mat4, turn
 }
 fn task(w: &World) -> Task {
     let s = (w.swing * std::f32::consts::PI).sin();
-    let hold = if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, _ => Hold::Mallet } };
+    let hold = if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if w.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
     let back = match hold { Hold::Tether => if let Tether::Charging(c) = w.tether { c } else { 0.0 }, Hold::Lance => w.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
     Task { hold, punch: s, back, pitch: if hold == Hold::Wheel { w.pitch * 0.4 } else { w.pitch }, t: w.clock }
 }
+/// A copper pick, then an iron one.
+fn head_of(t: u8) -> Vec3 { if t < 2 { vec3(1.35, 0.88, 0.62) } else { Vec3::ONE } }
 /// Better tools are tinted: bell metal, then storm glass.
 fn tier(t: u8) -> Vec3 { [Vec3::ONE, vec3(0.80, 1.12, 1.25), vec3(1.15, 0.85, 1.45)][t as usize % 3] }
 /// The models that make up a build piece, for its picture in the menu.
@@ -860,12 +924,13 @@ fn edge_id(k: EdgeKind) -> Id {
         EdgeKind::Steps => Id::Steps, EdgeKind::StoneWall => Id::StoneWall, EdgeKind::Picket => Id::Picket, EdgeKind::Gate => Id::GateFrame,
     }
 }
-fn item_id(i: Item) -> Id {
+pub fn item_id(i: Item) -> Id {
     match i {
         Item::Ramp => Id::Ramp, Item::Still => Id::Still, Item::Planter => Id::Planter, Item::Lantern => Id::Lantern, Item::Hammock => Id::Hammock,
         Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
         Item::Campfire => Id::Campfire, Item::Bed => Id::Bed, Item::Garden => Id::Garden, Item::Chair => Id::Chair, Item::Shelf => Id::Shelf, Item::LampPost => Id::LampPost, Item::FlowerBed => Id::FlowerBed, Item::Fountain => Id::Fountain, Item::Statue => Id::Statue,
         Item::None | Item::Heart => Id::Deck,
+        Item::PitProp => Id::PitProp, Item::MineLamp => Id::MineLamp, Item::Track => Id::Track, Item::Cart => Id::Cart, Item::Winch => Id::Winch, Item::DrillRig => Id::DrillRig, Item::Smelter => Id::Smelter,
         _ => ALL[Id::Stool as usize + i as usize - Item::Stool as usize],
     }
 }
@@ -885,6 +950,9 @@ fn extras(b: &mut Batch, i: Item, m: Mat4) {
         Item::Helm => b.add(Id::Wheel, m * t3(0.0, 1.00, 0.14) * Mat4::from_rotation_x(-0.42) * Mat4::from_scale(Vec3::splat(0.80)), PLAIN),
         Item::Sail => { b.add(Id::Yard, m * t3(0.0, 5.7, 0.0), PLAIN); b.add(Id::Cloth, m * t3(0.0, 5.7, 0.0), PLAIN); }
         Item::Engine => b.add(Id::Flywheel, m * t3(0.47, 0.62, 0.0), PLAIN),
+        Item::Winch => { b.add(Id::Platform, m * t3(0.0, 0.07, 0.0), PLAIN); b.add(Id::Rope, m * t3(0.0, 2.44, 0.0) * Mat4::from_scale(vec3(1.0, 0.62, 1.0)), PLAIN); }
+        Item::DrillRig => b.add(Id::DrillBit, m, PLAIN),
+        Item::Cart => b.add(Id::CartLoad, m, PLAIN),
         _ => {}
     }
     furnish(b, i, m, PLAIN, 1.0, 0.0, 0.0, None);

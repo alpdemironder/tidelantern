@@ -29,12 +29,28 @@ pub struct Renderer {
     land: Option<(u32, glow::VertexArray, [glow::Buffer; 2], i32)>,
     land_v: Vec<f32>,
     land_cut: u32,
+    /// The height picture as it was last sent, and the ground where somebody dug, block by block.
+    land_px: Vec<f32>,
+    ground: std::collections::BTreeMap<(i16, i16), Ground>,
+    /// Daylight round the camera: for which island, digging and corner it was made.
+    cave: glow::Texture,
+    cave_for: (u32, u32, IVec3),
+    cave_on: bool,
+    cave_px: Vec<u8>,
+    /// How much of the sky gets to the camera, 0 to 1, and the same as eyes get used to it.
+    pub open: f32,
+    pub used: f32,
     humans: [Option<(glow::VertexArray, [glow::Buffer; 2], i32)>; 5],
     t: HashMap<&'static str, Target>,
     size: (i32, i32),
     pub quality: i32, // 0 low, 1 medium, 2 high
     pub drawn: usize,
 }
+fn words(v: &[u32]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) } }
+struct Ground { vao: glow::VertexArray, buf: [glow::Buffer; 2], n: i32, version: u32, open: bool, mid: Vec3 }
+/// Which picture the ground is drawn for.
+#[derive(Clone, Copy, PartialEq)]
+enum Pass { Shadow, Mirror, Main }
 fn bytes(v: &[f32]) -> &[u8] { unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) } }
 
 impl Renderer {
@@ -159,7 +175,14 @@ impl Renderer {
             let shadow = [cascade([1024, 1536, 2048][quality as usize])?, cascade([768, 1024, 2048][quality as usize])?];
 
             let shore = gl.create_texture()?;
-            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, land_v: vec![], land_cut: 0, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
+            // Daylight under the ground. (`tex_image_3d` mixes up its numbers on the web, so this one is stored first and filled later.)
+            let cave = gl.create_texture()?;
+            gl.active_texture(glow::TEXTURE0 + 10);
+            gl.bind_texture(glow::TEXTURE_3D, Some(cave));
+            gl.tex_storage_3d(glow::TEXTURE_3D, 1, glow::RG8, crate::island::dig::LIT[0] as i32, crate::island::dig::LIT[2] as i32, crate::island::dig::LIT[1] as i32);
+            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_R, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_3D, k, v as i32); }
+            gl.active_texture(glow::TEXTURE0);
+            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, land_v: vec![], land_cut: 0, land_px: vec![], ground: Default::default(), cave, cave_for: (0, 0, IVec3::ZERO), cave_on: false, cave_px: vec![], open: 1.0, used: 1.0, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
             r.make_textures()?;
             Ok(r)
         }
@@ -306,84 +329,190 @@ impl Renderer {
         self.f(p, "uWear", &h.wear.to_array());
         unsafe { self.gl.bind_vertex_array(Some(*v)); self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0); }
     }
-    /// Builds the terrain mesh and height texture when a new island comes up.
-    fn update_land(&mut self, w: &World) {
+    /// Builds the terrain mesh and height texture when a new island comes up. `cam` is where the eyes are.
+    fn update_land(&mut self, w: &World, cam: Vec3) {
         use crate::island::CELL;
         let id = w.isle.as_ref().map(|i| i.id);
-        if self.land.as_ref().map(|l| l.0) == id { if let Some(i) = &w.isle { if i.cut != self.land_cut { self.dig(i); } } return; }
-        let gl = &self.gl;
-        if let Some((_, v, b, _)) = self.land.take() { unsafe { gl.delete_vertex_array(v); for x in b { gl.delete_buffer(x); } } }
-        let Some(isle) = &w.isle else { return };
-        let (nn, half) = (isle.n, isle.half);
-        let mut v = Vec::with_capacity(nn * nn * 6);
-        let mut ix: Vec<u32> = Vec::with_capacity(nn * nn * 6);
-        for y in 0..nn { for x in 0..nn {
-            let p = vec2(x as f32, y as f32) * CELL - half;
-            let n = isle.normal(p.clamp(Vec2::splat(1.5 - half), Vec2::splat(half - 1.5)));
-            v.extend([p.x, isle.h[y * nn + x], p.y, n.x, n.y, n.z]);
-            if x + 1 < nn && y + 1 < nn { let a = (y * nn + x) as u32; let n = nn as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); }
-        }}
-        unsafe {
-            let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
-            gl.bind_vertex_array(Some(vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vb));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&v), glow::STATIC_DRAW);
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ib));
-            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, std::slice::from_raw_parts(ix.as_ptr() as *const u8, ix.len() * 4), glow::STATIC_DRAW);
-            for k in 0..2 { gl.enable_vertex_attrib_array(k); gl.vertex_attrib_pointer_f32(k, 3, glow::FLOAT, false, 24, k as i32 * 12); }
-            gl.bind_vertex_array(None);
-            self.land = Some((isle.id, vao, [vb, ib], ix.len() as i32));
+        if self.land.as_ref().map(|l| l.0) != id {
+            let gl = &self.gl;
+            if let Some((_, v, b, _)) = self.land.take() { unsafe { gl.delete_vertex_array(v); for x in b { gl.delete_buffer(x); } } }
+            for (_, g) in std::mem::take(&mut self.ground) { unsafe { gl.delete_vertex_array(g.vao); for x in g.buf { gl.delete_buffer(x); } } }
+            let Some(isle) = &w.isle else { return };
+            let (nn, half) = (isle.n, isle.half);
+            let mut v = Vec::with_capacity(nn * nn * 6);
+            let mut ix: Vec<u32> = Vec::with_capacity(nn * nn * 6);
+            for y in 0..nn { for x in 0..nn {
+                let p = vec2(x as f32, y as f32) * CELL - half;
+                let n = isle.lie(p.clamp(Vec2::splat(1.5 - half), Vec2::splat(half - 1.5)));
+                v.extend([p.x, isle.old_ground()[y * nn + x], p.y, n.x, n.y, n.z]);
+                if x + 1 < nn && y + 1 < nn { let a = (y * nn + x) as u32; let n = nn as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); }
+            }}
+            unsafe {
+                let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
+                gl.bind_vertex_array(Some(vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(vb));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&v), glow::STATIC_DRAW);
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ib));
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, words(&ix), glow::STATIC_DRAW);
+                for k in 0..2 { gl.enable_vertex_attrib_array(k); gl.vertex_attrib_pointer_f32(k, 3, glow::FLOAT, false, 24, k as i32 * 12); }
+                gl.bind_vertex_array(None);
+                self.land = Some((isle.id, vao, [vb, ib], ix.len() as i32));
+            }
+            self.land_v = v;
+            self.land_cut = isle.cut;
+            self.land_px.clear();
+            self.send_heights(isle);
         }
-        self.land_v = v;
-        self.land_cut = isle.cut;
-        self.send_heights(isle);
+        let Some(isle) = &w.isle else { return };
+        if isle.cut != self.land_cut { self.dig(isle); }
+        self.update_ground(isle, cam - (isle.at - w.place).extend(0.0).xzy());
     }
-    /// Heights for the shaders, and where decks cover the ground.
-    fn send_heights(&self, isle: &crate::island::Island) {
+    /// Heights for the shaders: 1 more in the second channel where nothing grows, 2 more where digging went into dry land.
+    fn send_heights(&mut self, isle: &crate::island::Island) {
         use crate::island::CELL;
-        let (gl, nn) = (&self.gl, isle.n);
-        let mut px: Vec<f32> = isle.h.iter().flat_map(|h| [*h, 0.0]).collect();
+        let nn = isle.n;
+        let mut px: Vec<f32> = isle.h.iter().zip(isle.old_ground()).flat_map(|(h, old)| [*h, if *h < *old - 0.05 { 1.0 } else { 0.0 }]).collect();
+        for b in &isle.dug.bites {
+            let (c, r) = (b.at(), b.radius() + 1.0);
+            let g = |v: f32| (((v + isle.half) / CELL).max(0.0) as usize).min(nn - 1);
+            for y in g(c.z - r)..=g(c.z + r) { for x in g(c.x - r)..=g(c.x + r) {
+                let k = (y * nn + x) * 2 + 1;
+                if px[k] < 1.5 && isle.old_ground()[y * nn + x] > 0.25 && (vec2(x as f32, y as f32) * CELL - isle.half).distance(c.xz()) < r { px[k] += 2.0; }
+            }}
+        }
         for (c, _) in &isle.decks {
             let g = ((*c + isle.half) / CELL).round();
             for dy in -2..=2i32 { for dx in -2..=2i32 {
                 let (x, y) = (g.x as i32 + dx, g.y as i32 + dy);
                 if x < 0 || y < 0 || x >= nn as i32 || y >= nn as i32 || hex_sdf(vec2(x as f32, y as f32) * CELL - isle.half, *c) > 0.22 { continue; }
-                px[(y as usize * nn + x as usize) * 2 + 1] = 1.0;
+                let k = (y as usize * nn + x as usize) * 2 + 1;
+                if px[k] % 2.0 < 0.5 { px[k] += 1.0; }
             }}
         }
+        let gl = &self.gl;
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.hgt));
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RG32F as i32, nn as i32, nn as i32, 0, glow::RG, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes(&px))));
-            for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
+            if self.land_px.len() == px.len() {
+                // Only the part that changed.
+                let (mut a, mut b) = ((nn, nn), (0, 0));
+                for i in 0..nn * nn { if px[i * 2] != self.land_px[i * 2] || px[i * 2 + 1] != self.land_px[i * 2 + 1] { let (x, y) = (i % nn, i / nn); a = (a.0.min(x), a.1.min(y)); b = (b.0.max(x + 1), b.1.max(y + 1)); } }
+                if b.0 > a.0 {
+                    let part: Vec<f32> = (a.1..b.1).flat_map(|y| px[(y * nn + a.0) * 2..(y * nn + b.0) * 2].iter().copied()).collect();
+                    gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, a.0 as i32, a.1 as i32, (b.0 - a.0) as i32, (b.1 - a.1) as i32, glow::RG, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes(&part))));
+                }
+            } else {
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RG32F as i32, nn as i32, nn as i32, 0, glow::RG, glow::FLOAT, glow::PixelUnpackData::Slice(Some(bytes(&px))));
+                for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
+            }
         }
+        self.land_px = px;
     }
-    /// Somebody built on the island: only the points that moved, and their neighbours, are worked out again.
+    /// Somebody built or dug on the island: only the points that moved, and their neighbours, are worked out again.
     fn dig(&mut self, isle: &crate::island::Island) {
         use crate::island::CELL;
         let nn = isle.n;
-        let moved: Vec<usize> = (0..nn * nn).filter(|i| self.land_v[i * 6 + 1] != isle.h[*i]).collect();
+        let old = isle.old_ground();
+        let moved: Vec<usize> = (0..nn * nn).filter(|i| self.land_v[i * 6 + 1] != old[*i]).collect();
         for i in &moved {
             let (x, y) = (i % nn, i / nn);
             for (a, b) in [(x, y), (x.saturating_sub(1), y), (x + 1, y), (x, y.saturating_sub(1)), (x, y + 1)] {
                 if a >= nn || b >= nn { continue; }
                 let k = b * nn + a;
-                let n = isle.normal((vec2(a as f32, b as f32) * CELL - isle.half).clamp(Vec2::splat(1.5 - isle.half), Vec2::splat(isle.half - 1.5)));
-                self.land_v[k * 6 + 1] = isle.h[k];
+                let n = isle.lie((vec2(a as f32, b as f32) * CELL - isle.half).clamp(Vec2::splat(1.5 - isle.half), Vec2::splat(isle.half - 1.5)));
+                self.land_v[k * 6 + 1] = old[k];
                 self.land_v[k * 6 + 3..k * 6 + 6].copy_from_slice(&n.to_array());
             }
         }
-        if let Some((_, _, b, _)) = &self.land { unsafe { self.gl.bind_vertex_array(None); self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(b[0])); self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&self.land_v), glow::STATIC_DRAW); } }
+        if let (false, Some((_, _, b, _))) = (moved.is_empty(), &self.land) { unsafe { self.gl.bind_vertex_array(None); self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(b[0])); self.gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&self.land_v), glow::STATIC_DRAW); } }
         self.land_cut = isle.cut;
         self.send_heights(isle);
     }
-    fn draw_land(&self) {
-        if let Some((_, v, _, n)) = &self.land { unsafe { self.gl.bind_vertex_array(Some(*v)); self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0); } }
+    /// Meshes blocks of dug ground that changed, close ones at once and the rest a few at a time, and the daylight in them.
+    fn update_ground(&mut self, isle: &crate::island::Island, cam: Vec3) {
+        use crate::island::dig::*;
+        let mid = |b: &(i16, i16)| (vec2(b.0 as f32, b.1 as f32) + 0.5) * BLOCK - isle.half;
+        let mut late: Vec<(f32, (i16, i16), u32)> = isle.dug.blocks.iter().filter(|(b, v)| self.ground.get(b).is_none_or(|g| g.version != **v)).map(|(b, v)| (mid(b).distance(cam.xz()), *b, *v)).collect();
+        late.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let gl = &self.gl;
+        for (k, (d, b, version)) in late.into_iter().enumerate() {
+            if k >= 6 || k >= 2 && d > 11.0 { break; }
+            let s = isle.shell(b);
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for p in s.v.chunks(SHELL) { lo = lo.min(p[1]); hi = hi.max(p[1]); }
+            let holes: Vec<(usize, usize)> = (0..ACROSS * ACROSS).map(|i| (b.0.max(0) as usize * ACROSS + i % ACROSS, b.1.max(0) as usize * ACROSS + i / ACROSS)).filter(|c| isle.holed(c.0, c.1)).collect();
+            unsafe {
+                let g = match self.ground.get_mut(&b) {
+                    Some(g) => g,
+                    None => {
+                        let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
+                        gl.bind_vertex_array(Some(vao));
+                        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vb));
+                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ib));
+                        for (k, n, at) in [(0, 3, 0), (1, 3, 12), (2, 2, 24)] { gl.enable_vertex_attrib_array(k); gl.vertex_attrib_pointer_f32(k, n, glow::FLOAT, false, SHELL as i32 * 4, at); }
+                        self.ground.entry(b).or_insert(Ground { vao, buf: [vb, ib], n: 0, version: 0, open: false, mid: Vec3::ZERO })
+                    }
+                };
+                gl.bind_vertex_array(Some(g.vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(g.buf[0]));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&s.v), glow::DYNAMIC_DRAW);
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, words(&s.i), glow::DYNAMIC_DRAW);
+                gl.bind_vertex_array(None);
+                (g.n, g.version, g.open, g.mid) = (s.i.len() as i32, version, !holes.is_empty(), mid(&b).extend((lo + hi) * 0.5).xzy());
+                // The block has the ground in these cells now.
+                if let Some((_, v, buf, _)) = &self.land {
+                    gl.bind_vertex_array(Some(*v));
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buf[1]));
+                    for (x, y) in holes { gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, ((y * (isle.n - 1) + x) * 24) as i32, &[0u8; 24]); }
+                    gl.bind_vertex_array(None);
+                }
+            }
+        }
+        // Daylight, in a box that follows the eyes in steps.
+        let half = vec3(LIT[0] as f32, LIT[1] as f32, LIT[2] as f32) * 0.5;
+        let corner = (((cam + 2.0) / 4.0).floor() * 4.0 - half).as_ivec3();
+        if self.cave_for != (isle.id, isle.cut, corner) {
+            self.cave_for = (isle.id, isle.cut, corner);
+            let px = isle.daylight(corner);
+            self.cave_on = px.is_some();
+            if let Some(px) = px {
+                unsafe {
+                    gl.active_texture(glow::TEXTURE0 + 10);
+                    gl.bind_texture(glow::TEXTURE_3D, Some(self.cave));
+                    gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                    gl.tex_sub_image_3d(glow::TEXTURE_3D, 0, 0, 0, 0, LIT[0] as i32, LIT[2] as i32, LIT[1] as i32, glow::RG, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&px)));
+                }
+                self.cave_px = px;
+            }
+        }
+        self.open = 1.0;
+        if self.cave_on { let c = (cam - corner.as_vec3()).floor().clamp(Vec3::ZERO, half * 2.0 - 1.0); self.open = self.cave_px[((c.y as usize * LIT[2] + c.z as usize) * LIT[0] + c.x as usize) * 2] as f32 / 255.0; }
+    }
+    fn draw_land(&self, w: &World, s: &Scene, pass: Pass) {
+        let Some((_, v, _, n)) = &self.land else { return };
+        unsafe {
+            self.gl.vertex_attrib_2_f32(2, 0.0, 0.0);
+            self.gl.bind_vertex_array(Some(*v));
+            self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0);
+            let at = w.isle.as_ref().map_or(Vec3::ZERO, |i| (i.at - w.place).extend(0.0).xzy());
+            let fwd = -s.view.inverse().z_axis.truncate();
+            for g in self.ground.values() {
+                let to = g.mid + at - s.cam;
+                let d = to.xz().length();
+                // Galleries can only be seen from close by, and never by the sun.
+                if g.n == 0 || !g.open && (pass != Pass::Main || d > 38.0) || pass == Pass::Main && to.dot(fwd) < -7.0 || pass != Pass::Main && d > 70.0 { continue; }
+                self.gl.bind_vertex_array(Some(g.vao));
+                self.gl.draw_elements(glow::TRIANGLES, g.n, glow::UNSIGNED_INT, 0);
+            }
+        }
     }
     fn isle_uniform(&self, p: &'static str, w: &World) {
         let v = w.isle.as_ref().map_or([0.0; 4], |i| [i.at.x - w.place.x, i.at.y - w.place.y, i.half, i.biome as i32 as f32]);
         self.f(p, "uIsle", &v);
         self.tex(p, "uHgt", 8, glow::TEXTURE_2D, self.hgt);
+        let c = self.cave_for.2.as_vec3();
+        self.f(p, "uCaveAt", &[c.x + v[0], c.y, c.z + v[1], (self.cave_on && w.isle.is_some()) as i32 as f32]);
+        self.tex(p, "uCave", 10, glow::TEXTURE_3D, self.cave);
     }
     fn upload(&self, b: &Batch) {
         for (m, v) in self.meshes.iter().zip(&b.0) {
@@ -466,7 +595,9 @@ impl Renderer {
     }
     pub fn frame(&mut self, w: &World, s: &Scene) {
         self.update_shore(w);
-        self.update_land(w);
+        self.update_land(w, s.cam);
+        if w.isle.is_none() { self.open = 1.0; }
+        self.used += (self.open - self.used) * 0.035;
         let gl = &self.gl;
         let aspect = self.size.0 as f32 / self.size.1 as f32;
         let proj = Mat4::perspective_rh_gl(s.fov, aspect, 0.06, 900.0);
@@ -510,7 +641,7 @@ impl Renderer {
                 gl.use_program(Some(self.progs["landdepth"].p));
                 self.isle_uniform("landdepth", w);
                 self.f("landdepth", "uVP", &sm[k].to_cols_array());
-                self.draw_land();
+                self.draw_land(w, s, Pass::Shadow);
             }
             gl.disable(glow::POLYGON_OFFSET_FILL);
 
@@ -530,7 +661,7 @@ impl Renderer {
                 self.draw_human("human", s);
                 self.common("land", s, w, rcam, rvp, sm);
                 self.f("land", "uClip", &[1.0]);
-                self.draw_land();
+                self.draw_land(w, s, Pass::Mirror);
                 self.sky(s, w, rcam, rvp, sm);
             }
 
@@ -547,7 +678,7 @@ impl Renderer {
             }
             self.common("land", s, w, s.cam, vp, sm);
             self.f("land", "uClip", &[0.0]);
-            self.draw_land();
+            self.draw_land(w, s, Pass::Main);
             if w.isle.as_ref().is_some_and(|i| (i.at - w.place).distance(s.cam.xz()) < 66.0) && !s.under {
                 self.common("grass", s, w, s.cam, vp, sm);
                 gl.bind_vertex_array(Some(self.empty));
@@ -594,9 +725,9 @@ impl Renderer {
             self.f("motes", "uRight", &inv.x_axis.truncate().to_array());
             self.f("motes", "uUp", &inv.y_axis.truncate().to_array());
             gl.bind_vertex_array(Some(self.empty));
-            gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, [250, 450, 700][self.quality as usize]);
+            if self.open > 0.4 { gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, [250, 450, 700][self.quality as usize]); }
             let kind = w.isle.as_ref().map_or(0, |i| match i.biome as i32 { 4 | 13 => 4, 5 | 8 => 5, _ => 3 });
-            if kind > 0 && s.mood > 0.02 && !s.under && !s.cover {
+            if kind > 0 && s.mood > 0.02 && !s.under && !s.cover && self.open > 0.5 {
                 self.common("fall", s, w, s.cam, vp, sm);
                 self.f("fall", "uRight", &inv.x_axis.truncate().to_array());
                 self.f("fall", "uUp", &inv.y_axis.truncate().to_array());
@@ -604,7 +735,7 @@ impl Renderer {
                 self.iu("fall", "uKind", kind);
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, [500, 1200, 2200][self.quality as usize] / if kind == 5 { 1 } else { 3 });
             }
-            if w.storm > 0.03 && !s.under {
+            if w.storm > 0.03 && !s.under && self.open > 0.35 {
                 self.common("rain", s, w, s.cam, vp, sm);
                 self.f("rain", "uRight", &inv.x_axis.truncate().to_array());
                 self.f("rain", "uCover", &[s.cover as i32 as f32]);
@@ -662,7 +793,7 @@ impl Renderer {
             self.f("grade", "uAOon", &[(self.quality > 0 && s.focus.is_none()) as i32 as f32]);
             self.f("grade", "uUnder", &[s.under as i32 as f32]);
             self.f("grade", "uSat", &[s.pal.sat]);
-            self.f("grade", "uExpo", &[s.pal.expo]);
+            self.f("grade", "uExpo", &[s.pal.expo * (1.0 + 0.9 * (1.0 - self.used))]);
             self.f("grade", "uHurt", &[w.hurt.max(0.6 * (1.0 - w.vigor / 25.0).clamp(0.0, 1.0))]);
             self.f("grade", "uTime", &[w.clock]);
             self.full();

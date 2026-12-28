@@ -1,7 +1,7 @@
 //! Everything that can be carried, the bags it goes in, and what can be made from it.
 use serde::{Deserialize, Serialize};
 
-pub const THINGS: usize = 26;
+pub const THINGS: usize = 34;
 /// How many of each thing something takes, in the order of `Thing`.
 pub type Cost = [i32; THINGS];
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,6 +12,7 @@ pub enum Thing {
     Plate, Cord, Cloth, Pane, Brick, Bellsteel, Cell,
     Pod, Flask, Meat, Grilled, Stew, Salve,
     Dart, EmberDart, BellDart, Gland,
+    IronOre, Coal, MoonOre, Gem, Iron, Moonsilver, Charge, Homing,
 }
 use Thing::*;
 /// Name, how many fit in one slot, and a line for the pack.
@@ -21,6 +22,8 @@ pub const ABOUT: [(&str, i32, &str); THINGS] = [
     ("plate", 20, "Copper pressed in a kiln."), ("cord", 30, "Kelp twisted by hand."), ("cloth", 20, "Woven at a workbench."), ("pane", 20, "Glass cast clear in a kiln."), ("brick", 30, "Shell and slate fired in a kiln."), ("bellsteel", 15, "Plate hardened with ember and bellwood."), ("glow cell", 10, "Holds light and gives it back."),
     ("pod", 20, "Food. Fills a little."), ("flask", 20, "Clean water."), ("raw meat", 20, "Grill it before eating."), ("grilled meat", 15, "Good food."), ("stew", 10, "Food, water and warmth."), ("salve", 10, "Heals wounds."),
     ("dart", 60, "For the caster."), ("ember dart", 40, "Sets what it hits on fire."), ("bell dart", 40, "Stuns what it hits."), ("glow gland", 20, "From animals that shine."),
+    ("iron ore", 30, "Brown lumps in the rock. Melt it in a kiln."), ("coal", 40, "Black seams in the rock. Melts ore."), ("moonsilver ore", 30, "Pale lumps, deep down."), ("tide gem", 20, "Grows in the deepest rock."),
+    ("iron bar", 20, "For mines, boats and better tools."), ("moonsilver bar", 20, "For gates and the finest tools."), ("blasting keg", 10, "Use it to set it down. Then stand well back."), ("homeward shell", 10, "Use it to go home to your base stone, from anywhere."),
 ];
 pub const fn some(list: &[(Thing, i32)]) -> Cost {
     let mut c = [0; THINGS];
@@ -85,7 +88,7 @@ impl Bag {
 }
 
 /// Things worn or held for good, each with a tier. 0 is not owned.
-pub const KIT: usize = 10;
+pub const KIT: usize = 11;
 pub const TETHER: usize = 0;
 pub const LANCE: usize = 1;
 pub const MALLET: usize = 2;
@@ -96,10 +99,11 @@ pub const PACK: usize = 6;
 pub const LAMP: usize = 7;
 pub const VEST: usize = 8;
 pub const SLED: usize = 9;
-pub const START: [u8; KIT] = [1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+pub const PICK: usize = 10;
+pub const START: [u8; KIT] = [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
 pub const KIT_NAMES: [[&str; 3]; KIT] = [
     ["Tether", "Long tether", "Lodestone tether"], ["Lance", "Barbed lance", "Storm lance"], ["Mallet", "Bell hammer", ""], ["Copper cutter", "Bellsteel cutter", ""],
-    ["Ray glaive", "Storm glaive", ""], ["Dart caster", "Twin caster", ""], ["Satchel", "Deep pack", ""], ["Hand lamp", "", ""], ["Hide vest", "Carapace vest", ""], ["Tow sled", "", ""],
+    ["Ray glaive", "Storm glaive", ""], ["Dart caster", "Twin caster", ""], ["Satchel", "Deep pack", ""], ["Hand lamp", "", ""], ["Hide vest", "Carapace vest", ""], ["Tow sled", "", ""], ["Copper pick", "Iron pick", "Ember drill"],
 ];
 pub const SLOTS: [usize; 3] = [16, 24, 32];
 
@@ -110,7 +114,7 @@ pub enum Out { Things(Thing, i32), Kit(usize, u8) }
 pub enum At { Hand, Bench, Kiln, Galley }
 pub struct Recipe { pub group: &'static str, pub out: Out, pub cost: Cost, pub at: At, pub about: &'static str }
 const fn r(group: &'static str, out: Out, at: At, about: &'static str, cost: &[(Thing, i32)]) -> Recipe { Recipe { group, out, cost: some(cost), at, about } }
-pub const RECIPES: [Recipe; 32] = [
+pub const RECIPES: [Recipe; 39] = [
     r("Materials", Out::Things(Cord, 2), At::Hand, "", &[(Kelp, 3)]),
     r("Materials", Out::Things(Cloth, 2), At::Bench, "", &[(Kelp, 4), (Cord, 1)]),
     r("Materials", Out::Things(Plate, 2), At::Kiln, "", &[(Copper, 3)]),
@@ -143,6 +147,13 @@ pub const RECIPES: [Recipe; 32] = [
     r("Food", Out::Things(Grilled, 1), At::Galley, "", &[(Meat, 1)]),
     r("Food", Out::Things(Stew, 2), At::Galley, "", &[(Meat, 1), (Pod, 2), (Flask, 1)]),
     r("Food", Out::Things(Flask, 1), At::Galley, "Boiled from glass and sea water.", &[(Glass, 1), (Kelp, 1)]),
+    r("Materials", Out::Things(Iron, 1), At::Kiln, "", &[(IronOre, 2), (Coal, 1)]),
+    r("Materials", Out::Things(Moonsilver, 1), At::Kiln, "", &[(MoonOre, 2), (Coal, 1)]),
+    r("Tools", Out::Kit(PICK, 1), At::Bench, "Digs into the ground of any island. Tool 5.", &[(Copper, 5), (Cord, 2), (Shell, 2)]),
+    r("Tools", Out::Kit(PICK, 2), At::Bench, "Goes through rock in one stroke, and gets more ore out of it.", &[(Iron, 4), (Cord, 2), (Bellwood, 2)]),
+    r("Tools", Out::Kit(PICK, 3), At::Bench, "Digs for as long as you hold it.", &[(Moonsilver, 3), (Bellsteel, 2), (Cell, 2), (Gem, 1)]),
+    r("Tools", Out::Things(Charge, 2), At::Bench, "Blows a cave into the rock. Set it down and stand back.", &[(Coal, 3), (Ember, 2), (Cloth, 1)]),
+    r("Tools", Out::Things(Homing, 1), At::Bench, "Takes you home to your base stone, once.", &[(Gem, 1), (Glass, 2), (Ember, 1)]),
 ];
 
 #[cfg(test)]
@@ -168,7 +179,7 @@ mod tests {
     #[test]
     fn everything_can_be_made_from_what_can_be_found() {
         let mut have = [false; THINGS];
-        for t in [Copper, Shell, Kelp, Glass, Ember, Slate, Bellwood, Hide, Carapace, Pod, Flask, Meat, Gland] { have[t as usize] = true; }
+        for t in [Copper, Shell, Kelp, Glass, Ember, Slate, Bellwood, Hide, Carapace, Pod, Flask, Meat, Gland, IronOre, Coal, MoonOre, Gem] { have[t as usize] = true; }
         let mut kit = START;
         for _ in 0..12 { for r in &RECIPES {
             if !r.cost.iter().enumerate().all(|(k, n)| *n == 0 || have[k]) { continue; }

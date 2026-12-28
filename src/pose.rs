@@ -33,7 +33,7 @@ pub struct Moves {
     pub turn: f32,
 }
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Hold { #[default] Nothing, Tether, Lance, Glaive, Caster, Cutter, Mallet, Wheel, Sled }
+pub enum Hold { #[default] Nothing, Tether, Lance, Glaive, Caster, Cutter, Mallet, Wheel, Sled, Pick, Drill }
 /// What the hands are doing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Task { pub hold: Hold, pub punch: f32, pub back: f32, pub pitch: f32, pub t: f32 }
@@ -142,7 +142,7 @@ pub fn pose(j: &Joints, m: &Moves, k: &Task) -> Pose {
     let breath = (k.t * 1.5).sin();
     let mut spine = ry(-m.side * 0.75 * ground) * rx(lean * 0.55 - k.pitch * 0.22 * (1.0 - m.swim) + 0.012 * breath) * ry((0.13 + 0.17) * beat * moving) * rz(shift * 0.045 - 0.05 * (c * TAU).sin() * moving + m.turn);
     // A strike turns the shoulders into it.
-    let into = match k.hold { Hold::Glaive => 0.9 * k.punch, Hold::Lance => 0.35 * k.punch - 0.35 * k.back, Hold::Mallet | Hold::Cutter => 0.25 * k.punch, Hold::Tether => -0.40 * k.back, _ => 0.0 };
+    let into = match k.hold { Hold::Glaive => 0.9 * k.punch, Hold::Lance => 0.35 * k.punch - 0.35 * k.back, Hold::Mallet | Hold::Cutter | Hold::Pick => 0.25 * k.punch, Hold::Tether => -0.40 * k.back, _ => 0.0 };
     spine = ry(into) * spine;
     let glance = ((k.t * 0.23).sin() * 0.30 + (k.t * 0.61).sin().powi(3) * 0.22) * still * (k.hold == Hold::Nothing) as i32 as f32;
     let mut neck = rx(-lean * 0.9 - k.pitch * 0.50) * ry(glance - into * 0.8 - m.side * 0.25 * ground);
@@ -210,6 +210,8 @@ pub fn pose(j: &Joints, m: &Moves, k: &Task) -> Pose {
         Hold::Glaive => (aim(vec3(-0.22 + 0.30 * e, 1.16 + 0.06 * e, 0.32 + 0.08 * e), -0.55 + 1.9 * e, 0.22 - 0.2 * e, -0.5 - 0.8 * e), Some(vec3(0.0, 0.0, 0.06)), Some(vec3(0.0, 0.0, 0.24))),
         Hold::Cutter => (aim(vec3(-0.24 + 0.08 * e, 1.18 + 0.10 * e, 0.32 + 0.12 * e), 0.05, 0.10 - 1.0 * e, 0.2), Some(vec3(0.0, 0.0, 0.02)), None),
         Hold::Mallet => (aim(vec3(-0.24 + 0.06 * e, 1.14 + 0.12 * e, 0.34 + 0.10 * e), 0.05, 0.10 - 0.95 * e, 0.1), Some(vec3(0.0, 0.0, 0.0)), None),
+        Hold::Pick => (aim(vec3(-0.15 + 0.05 * e, 1.16 + 0.16 * e, 0.33 + 0.12 * e), 0.04, 0.35 - 1.40 * e, 0.14), Some(vec3(0.0, 0.04, 0.01)), Some(vec3(0.0, -0.24, 0.0))),
+        Hold::Drill => (aim(vec3(-0.10, 1.17 + 0.006 * (k.t * 91.0).sin() * e, 0.38 + 0.02 * e + 0.006 * (k.t * 67.0).sin() * e), 0.03, 0.02, 0.0), Some(vec3(0.0, -0.17, 0.16)), Some(vec3(0.0, -0.15, -0.12))),
         Hold::Wheel => { let f = b; (Mat4::IDENTITY, Some(vec3(-0.27, 1.10 + 0.16 * f, 0.44)), Some(vec3(0.27, 1.10 - 0.16 * f, 0.44))) }
         Hold::Sled => (Mat4::IDENTITY, None, None),
         Hold::Nothing => (Mat4::IDENTITY, None, None),
@@ -300,7 +302,7 @@ mod tests {
             let g = f / 100;
             let vel = [vec3(0.0, 0.0, 3.9), vec3(3.0, 0.0, 0.0), vec3(0.0, 0.0, -3.0), vec3(0.0, 4.0 - 0.13 * (f % 100) as f32, 2.0), Vec3::ZERO, vec3(0.0, 0.0, 2.7), vec3(0.0, -2.0, 1.0), Vec3::ZERO, vec3(-2.0, 0.0, -2.0)][g];
             m.step(1.0 / 60.0, vel, !(3..=3).contains(&g) && !(5..=7).contains(&g), (5..=7).contains(&g), 1.0, -0.6);
-            for hold in [Hold::Nothing, Hold::Tether, Hold::Lance, Hold::Glaive, Hold::Caster, Hold::Cutter, Hold::Mallet, Hold::Wheel, Hold::Sled] {
+            for hold in [Hold::Nothing, Hold::Tether, Hold::Lance, Hold::Glaive, Hold::Caster, Hold::Cutter, Hold::Mallet, Hold::Wheel, Hold::Sled, Hold::Pick, Hold::Drill] {
                 let p = pose(&j, &m, &Task { hold, punch: (f % 9) as f32 / 9.0, back: (f % 7) as f32 / 7.0, pitch: -0.6, t: f as f32 / 60.0 });
                 for b in p.bones { assert!(b.is_finite() && (b.determinant() - 1.0).abs() < 0.01, "{f} {hold:?} {b}"); }
                 // Limbs stay joined to the trunk and to themselves.

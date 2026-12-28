@@ -17,6 +17,7 @@ void main(){
   if(uClip>.5&&vP.y<0.) discard;
   vec3 N=normalize(vN),V=normalize(uCam-vP); int m=int(vM.x+.5); bool glove=m==0&&vM.y>1.; if(glove) m=4; vec3 c; float dist=length(vP-uCam); float near=smoothstep(3.,.6,dist);
   if(m!=2&&dot(N,V)<0.) N=-N;
+  daylight(vP+N*.35);
   if(m==0){
     // Skin: pores, mottling, freckles, then light bleeding red past the shadow edge.
     float pore=n3(vO*1500.), fine=n3(vO*620.); float mott=n3(vO*95.)*.6+n3(vO*240.)*.4;
@@ -29,13 +30,13 @@ void main(){
     float rough=clamp(vM.y+.10*(pore-.5),.2,.8); float dark=1.-smoothstep(.05,.5,dot(vC,vec3(.33)));
     c=lightAll(B,V,alb,rough,1.);
     float sh=shadowAt(vP+N*uBias), nl=dot(N,uSunDir); vec3 wrap=max((vec3(nl)+vec3(.42,.16,.09))/(1.+vec3(.42,.16,.09)),0.)-max(nl,0.);
-    vec3 bleed=alb*vec3(1.,.42,.30)*uSunCol/PI*wrap*sh;
+    vec3 bleed=alb*vec3(1.,.42,.30)*(uSunCol*gOpen)/PI*wrap*sh;
     for(int i=0;i<uLN;i++){ vec3 l=uLP[i].xyz-vP; float d2=dot(l,l),r=uLP[i].w,f=clamp(1.-d2/(r*r),0.,1.); float q=dot(N,normalize(l)); bleed+=alb*vec3(1.,.42,.30)*uLC[i]*f*f/(d2+.25)/PI*(max((vec3(q)+vec3(.42,.16,.09))/(1.+vec3(.42,.16,.09)),0.)-max(q,0.)); }
     c+=bleed*.60;
-    if(uSkin.z>.5) c+=alb*(uSunCol*.075*(.6+.4*N.z)+uSkyHor*.30); // light bouncing about inside the helmet
+    if(uSkin.z>.5) c+=alb*((uSunCol*gOpen)*.075*(.6+.4*N.z)+(uSkyHor*gOpen)*.30); // light bouncing about inside the helmet
     // Thin ears glow when lit from behind.
-    c+=vC*vec3(1.,.22,.10)*uSunCol*pow(max(dot(-V,uSunDir),0.),2.)*smoothstep(.070,.082,abs(vO.x))*step(1.55,vO.y)*.35;
-    c+=(uSkyHor*.5+uSunCol*.05)*pow(1.-max(dot(N,V),0.),4.)*.10;
+    c+=vC*vec3(1.,.22,.10)*(uSunCol*gOpen)*pow(max(dot(-V,uSunDir),0.),2.)*smoothstep(.070,.082,abs(vO.x))*step(1.55,vO.y)*.35;
+    c+=((uSkyHor*gOpen)*.5+(uSunCol*gOpen)*.05)*pow(1.-max(dot(N,V),0.),4.)*.10;
   } else if(m==6){
     // Beaten metal with sea wear in the hollows; enamel is not metallic.
     float a=n3(vO*38.)*.6+n3(vO*120.)*.4, d=n3(vO*75.); float ena=step(.6,min(vC.r,vC.b)); float pat=smoothstep(.62,.88,a)*(1.-ena)*step(.12,vC.r); float dull=smoothstep(.10,.12,vC.r);
@@ -44,18 +45,18 @@ void main(){
   } else if(m==7){
     // Smoked glass: nothing shows through, only sky, sea and lamps mirrored in it.
     float f=.10+.90*pow(1.-abs(dot(N,V)),4.); vec3 R=reflect(-V,N); vec3 sky=skyBase(vec3(R.x,abs(R.y)+.03,R.z))*mix(.35,1.,smoothstep(-.15,.15,R.y));
-    c=shade(vP,N,V,vec3(.006,.010,.012)*vC,.10,0.,1.)+sky*f*.8*vC+(vC-1.)*max(uSkyHor,0.)*.05*step(1.01,max(vC.r,vC.b))+uSunCol*pow(max(dot(R,uSunDir),0.),220.)*3.;
+    c=shade(vP,N,V,vec3(.006,.010,.012)*vC,.10,0.,1.)+sky*f*.8*vC+(vC-1.)*max((uSkyHor*gOpen),0.)*.05*step(1.01,max(vC.r,vC.b))+(uSunCol*gOpen)*pow(max(dot(R,uSunDir),0.),220.)*3.;
   } else if(m==1){
     c=lightAll(N,V,vC,.055,.85); vec3 R=reflect(-V,N); c+=skyBase(vec3(R.x,abs(R.y)+.05,R.z))*.05;
   } else if(m==2){
     // Hair: two shifted highlights along the strand, plus light passing through.
     vec3 T=normalize(vT); float j=hash1(floor(vO.xz*900.))-.5; vec3 c0=vC;
     float sh=shadowAt(vP+N*uBias); vec3 acc=vec3(0);
-    for(int i=-1;i<uLN;i++){ vec3 L,col; if(i<0){ L=uSunDir; col=uSunCol*sh; } else { vec3 l=uLP[i].xyz-vP; float d2=dot(l,l),r=uLP[i].w,f=clamp(1.-d2/(r*r),0.,1.); L=normalize(l); col=uLC[i]*f*f/(d2+.25); }
+    for(int i=-1;i<uLN;i++){ vec3 L,col; if(i<0){ L=uSunDir; col=(uSunCol*gOpen)*sh; } else { vec3 l=uLP[i].xyz-vP; float d2=dot(l,l),r=uLP[i].w,f=clamp(1.-d2/(r*r),0.,1.); L=normalize(l); col=uLC[i]*f*f/(d2+.25); }
       vec3 H=normalize(L+V); vec3 T1=normalize(T+N*(-.10+j*.12)),T2=normalize(T+N*(.14+j*.16)); float a=dot(T1,H),b=dot(T2,H); float s1=pow(max(1.-a*a,0.),90.),s2=pow(max(1.-b*b,0.),22.);
       float tl=dot(T,L); float df=sqrt(max(1.-tl*tl,0.))*(.35+.65*max(dot(N,L)*.7+.3,0.)); float lit=smoothstep(-.35,.35,dot(N,L));
       acc+=col*lit*(c0*df*.42+vec3(.030)*s1+c0*.55*s2+c0*pow(max(dot(-V,L),0.),6.)*.7); }
-    c=acc+c0*(uSkyTop*1.3+uSkyHor*.55)*(.45+.55*max(N.y,0.));
+    c=acc+c0*((uSkyTop*gOpen)*1.3+(uSkyHor*gOpen)*.55)*(.45+.55*max(N.y,0.));
     c+=skyBase(reflect(-V,N))*.012;
   } else {
     // Cloth and leather: weave, seams, straps and wear drawn from body position.
@@ -82,7 +83,7 @@ void main(){
     } else if(m==4||m==8){ h+=sin(q.y*700.)*.0002; }
     else { float cr=n3(q*vec3(150.,220.,150.)); alb*=.70+.55*worn; h+=cr*.0004; float lace=smoothstep(.004,.002,abs(fract(q.y*42.)-.5)/42.)*step(.10,q.z+.13)*smoothstep(.030,.024,abs(abs(q.x)-.102))*step(.10,q.y)*step(q.y,.27)*step(0.,q.z); alb=mix(alb,vec3(.50,.42,.30),lace); h+=lace*.002; rough=mix(rough,.8,lace); }
     vec3 B=bump(N,h); float ao=mix(.55,1.,smoothstep(.0,.08,abs(q.y-.86)))*1.; c=shade(vP,B,V,alb,rough,metal,1.);
-    if(m!=5) c+=alb*(uSkyHor*.7+uSunCol*.10)*pow(1.-max(dot(B,V),0.),3.)*.55; // cloth fuzz
+    if(m!=5) c+=alb*((uSkyHor*gOpen)*.7+(uSunCol*gOpen)*.10)*pow(1.-max(dot(B,V),0.),3.)*.55; // cloth fuzz
   }
   o=vec4(aerial(c,vP),dist);
 }

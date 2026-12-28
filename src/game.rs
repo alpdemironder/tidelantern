@@ -98,19 +98,19 @@ impl Game {
         pub fn shoulder(&mut self, on: bool) { self.shoulder = on; }
         pub fn photo(&mut self, on: bool) { self.orbit = on.then(|| vec3(self.w.yaw + self.w.course + 0.5, -0.22, 13.0)); }
         pub fn zoom(&mut self, d: f32) { if let Some((s, _)) = &mut self.studio { s.z = (s.z * (1.0 + d)).clamp(0.7, 12.0); } else if let Some(o) = &mut self.orbit { o.z = (o.z * (1.0 + d)).clamp(5.0, 30.0); } }
-        pub fn set_tool(&mut self, t: usize) { self.w.tool = if t == 3 && self.w.kit[CUTTER] == 0 { 0 } else { t.min(3) }; }
+        pub fn set_tool(&mut self, t: usize) { self.w.tool = if t == 3 && self.w.kit[CUTTER] == 0 || t == 4 && self.w.kit[PICK] == 0 { 0 } else { t.min(4) }; }
         pub fn next_arm(&mut self) { self.w.next_arm(); }
         /// The pack, the open crate, the tools, and why each recipe cannot be made now.
         pub fn pack(&self) -> String {
             let w = &self.w;
             let chest = w.chest.and_then(|k| w.tiles.get(&k)).and_then(|t| Some((format!("{:?}", t.item), t.bag.as_ref()?.0.clone())));
             let (made, used) = w.power(w.on_land());
-            serde_json::json!({ "pack": w.pack.0, "chest": chest, "kit": w.kit, "gear": w.gear, "stock": w.stock(), "why": (0..RECIPES.len()).map(|n| w.cannot(n)).collect::<Vec<_>>(), "ammo": w.ammo, "power": [made, used], "near": w.near_stations() }).to_string()
+            serde_json::json!({ "pack": w.pack.0, "chest": chest, "kit": w.kit, "gear": w.gear, "stock": w.stock().to_vec(), "why": (0..RECIPES.len()).map(|n| w.cannot(n)).collect::<Vec<_>>(), "ammo": w.ammo, "power": [made, used], "near": w.near_stations() }).to_string()
         }
         /// Names and recipes, which never change.
         pub fn book(&self) -> String {
-            let r: Vec<_> = RECIPES.iter().map(|r| { let (kind, a, b) = match r.out { Out::Things(t, n) => (0, t as usize, n), Out::Kit(k, t) => (1, k, t as i32) }; serde_json::json!({ "g": r.group, "out": [kind, a, b], "cost": r.cost, "at": r.at as u8, "about": r.about }) }).collect();
-            serde_json::json!({ "things": ABOUT, "kit": KIT_NAMES, "start": START, "recipes": r }).to_string()
+            let r: Vec<_> = RECIPES.iter().map(|r| { let (kind, a, b) = match r.out { Out::Things(t, n) => (0, t as usize, n), Out::Kit(k, t) => (1, k, t as i32) }; serde_json::json!({ "g": r.group, "out": [kind, a, b], "cost": r.cost.to_vec(), "at": r.at as u8, "about": r.about }) }).collect();
+            serde_json::json!({ "things": &ABOUT[..], "kit": KIT_NAMES, "start": START, "recipes": r }).to_string()
         }
         pub fn craft(&mut self, n: usize) { self.w.act(Act::Craft, [n as i32, 0, 0, 0, 0]); }
         pub fn shift(&mut self, side: usize, i: usize, to: usize, j: usize, n: i32) { self.w.act(Act::Shift, [side as i32, i as i32, to as i32, j as i32, n]); }
@@ -189,6 +189,16 @@ impl Game {
             let mid = at + vec3(0.0, rise, 0.0);
             self.r.as_mut().and_then(|r| r.icon(&self.w, &s, mid + dir * 20.0, mid, wide, n).ok()).unwrap_or_default()
         }
+    /// Test hook: the strokes that came with the island in sight, as kind, x, y, z.
+    pub fn test_bites(&self) -> Vec<f32> { self.w.isle.as_ref().map_or(vec![], |i| i.dug.bites.iter().flat_map(|b| { let p = b.at(); [b.kind() as f32, p.x, b.span().0, p.z] }).collect()) }
+    /// Test hook: stands the player at a place of the island in sight, `y` above the sea, looking along a yaw of the island's.
+    pub fn test_down(&mut self, x: f32, y: f32, z: f32, yaw: f32, pitch: f32) {
+        let Some(i) = &self.w.isle else { return };
+        let (p, rot) = (i.out(glam::vec2(x, z)), i.rot);
+        self.w.pos = vec3(p.x, 0.0, p.y);
+        self.w.pos.y = self.w.foot(p, y - DECK_Y + 0.5);
+        (self.w.eye_y, self.w.yaw, self.w.pitch, self.w.ashore, self.w.swimming, self.w.grounded) = (self.w.pos.y + EYE, yaw - rot, pitch, true, false, true);
+    }
     /// Test hook: puts the first veilray in front of the camera, tipped to show its back or its belly.
     pub fn test_ray(&mut self, belly: bool) {
         self.w.spawn_ray();
@@ -267,10 +277,10 @@ impl Game {
             let ghosts = w.ghosts();
             let ghost = ghosts.first();
             serde_json::json!({
-                "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
-                "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt(), "quest": w.quest_text(), "q": w.quest,
+                "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock().to_vec(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
+                "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt().map(|(a, c, ok)| (a, c.to_vec(), ok)), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "deep": w.sunk(), "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()
@@ -285,7 +295,7 @@ impl Game {
             serde_json::json!({ "at": [w.place.x, w.place.y], "course": w.course, "wind": [WIND.x, WIND.y], "mark": w.mark, "crowned": w.crowned, "sites": sites }).to_string()
         }
         pub fn set_mark(&mut self, x: i32, y: i32) { self.w.act(Act::Mark, [x, y, 0, 0, 0]); }
-        pub fn trades(&self) -> String { serde_json::to_string(&TRADES.iter().map(|t| (t.0, t.1, t.2)).collect::<Vec<_>>()).unwrap_or_default() }
+        pub fn trades(&self) -> String { serde_json::to_string(&TRADES.iter().map(|t| (t.0, t.1.to_vec(), t.2)).collect::<Vec<_>>()).unwrap_or_default() }
         pub fn trade(&mut self, n: usize) { self.w.act(Act::Trade, [n as i32, 0, 0, 0, 0]); }
         /// Test hook: sails the raft at once to `off` metres south of the nth landmark (five old places by kind, then the Howl, the Moorage, a whirlpool).
         pub fn test_sail(&mut self, n: usize, off: f32) -> String {
@@ -321,7 +331,7 @@ impl Game {
         pub fn test_light(&mut self) { self.test_stock(); self.w.test_harvest(); }
         /// Costs in build menu order.
         pub fn costs(&self) -> String {
-            serde_json::to_string(&PIECES.iter().map(|p| (format!("{:?}", p.0), p.3, p.1, p.2)).collect::<Vec<_>>()).unwrap_or_default()
+            serde_json::to_string(&PIECES.iter().map(|p| (format!("{:?}", p.0), p.3.to_vec(), p.1, p.2)).collect::<Vec<_>>()).unwrap_or_default()
         }
 }
 

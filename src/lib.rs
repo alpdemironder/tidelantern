@@ -2,6 +2,7 @@
 pub mod chart;
 pub mod craft;
 pub mod decor;
+pub mod mine;
 pub mod game;
 pub mod homes;
 pub mod human;

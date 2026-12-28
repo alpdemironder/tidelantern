@@ -11,7 +11,7 @@ void main(){
   if(d>uRing.z*(.80+.20*h2.x)||d<uRing.y*(.80+.20*h2.y)) return;
   float y=isleH(w); vec4 c0=uVP*vec4(w.x,y+.2,w.y,1); if(c0.w<-.5||abs(c0.x)>c0.w*1.25+1.) return;
   vec3 n=normalize(vec3(isleH(w-vec2(.5,0))-isleH(w+vec2(.5,0)),1.,isleH(w-vec2(0,.5))-isleH(w+vec2(0,.5))));
-  float m=grassAt(l,y,n.y)*(1.-coveredAt(l)); if(h2.x>m*1.15) return;
+  float m=grassAt(l,y,n.y)*step(mod(coveredAt(l),2.),.5); if(h2.x>m*1.15) return;
   int K=biome(); float clump=vnoise(l*.55)*.6+vnoise(l*2.1)*.4;
   float H=TALL[K]*mix(.55,1.35,clump)*(.70+.6*h2.y)*mix(.6,1.,m); bool one=uRing.w<4.5;
   float t=float(gl_VertexID/2)/3.; float sd=float(gl_VertexID%2)*2.-1.;

@@ -266,6 +266,9 @@ impl World {
     pub fn camp_cells(&self) -> Vec<Cell> { self.isle.as_ref().filter(|_| self.settled()).map(|i| i.cell).into_iter().chain(self.camps.keys().copied()).collect() }
     /// Leaves the island in sight behind, camp and all.
     pub fn drop_isle(&mut self) {
+        if let Some(i) = self.isle.as_ref().filter(|i| !i.strokes().is_empty()) { self.mined.insert(i.cell, crate::island::dig::written(i.strokes())); }
+        self.kegs.clear();
+        self.chips.clear();
         if let Some((c, k)) = self.pack_camp() {
             self.camps.insert(c, k);
             self.camp = None;

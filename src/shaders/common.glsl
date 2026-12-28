@@ -4,6 +4,7 @@ precision highp int;
 precision highp sampler2D;
 precision highp sampler2DShadow;
 precision highp sampler2DArray;
+precision highp sampler3D;
 uniform vec3 uSunDir, uSunCol, uSkyTop, uSkyHor, uGlow, uCam;
 uniform float uNight, uTime, uStorm, uUnder, uFlash;
 // The world slides and turns past the raft: uDrift is minus its place, uTurn the cosine and sine of its heading, uPool a whirlpool (x, z, present).

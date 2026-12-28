@@ -256,7 +256,8 @@ ids!(Deck, Float, Struts, Ramp, Rail, Wall, Porthole, Canopy, Still, StillWater,
     Bench, Kiln, Galley, Crate, Hold, Mill, MillRotor, Condenser, Hothouse, Dredge, ArcLamp, Table, Fern, Bulwark, Window, Armour, Cutter, Glaive, Caster, Dart, Sled, Mirehorn, Sailback, Glowslug, Sandmaw, Needlejaw, Squid, Kitewing, Smoker, Sponge, SeaFan, Anemone, Vault, DiveBell,
     Steps, StoneWall, Picket, GateFrame, GateLeaf, Thatch, Steeple, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue, Post, Footing, Flame,
     Stool, Sofa, Desk, Bookcase, Wardrobe, Screen, Rug, Runner, Fireplace, Telescope, Vase, Candles, TeaSet, Globe, MusicBox, FishTank, WindChime, Painting, Clock, WallLamp, Trophy, WallShelf, Mirror, Ivy, PottedTree, Hedge, StoneLamp, Well, Sundial, Barrel, Signpost, Parasol, FlagPole, StringLights, Brazier, Bell, Woodpile,
-    GlobeBall, MusicTop, ChimeTubes, ClockHand, BellBody, Flag);
+    GlobeBall, MusicTop, ChimeTubes, ClockHand, BellBody, Flag,
+    PitProp, Track, Cart, MineLamp, Winch, DrillRig, Smelter, CartLoad, Platform, Rope, DrillBit, Nugget, Shard, Pick, DrillGun, Keg, Chip);
 
 const WHITE: Vec3 = Vec3::ONE;
 const PATINA: Vec3 = Vec3::new(0.85, 1.0, 1.0);
@@ -1064,7 +1065,7 @@ pub fn build(id: Id) -> Mb {
         }
         Id::Count => {}
         Id::Hulk => return build(Id::Wreck),
-        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) { crate::nature::build(id, m) },
+        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) && !crate::mine::build(id, m) { crate::nature::build(id, m) },
     }
     b
 }

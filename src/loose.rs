@@ -14,11 +14,12 @@ pub type Pose = [f32; 4];
 pub fn is_loose(l: i32) -> bool { !(0..LOOSE).contains(&l) }
 
 /// The pieces that came with free placing, in the order of `Piece` and `Item`.
-pub const DECOR: [Item; 37] = [
+pub const DECOR: [Item; 44] = [
     Item::Stool, Item::Sofa, Item::Desk, Item::Bookcase, Item::Wardrobe, Item::Screen, Item::Rug, Item::Runner, Item::Fireplace, Item::Telescope,
     Item::Vase, Item::Candles, Item::TeaSet, Item::Globe, Item::MusicBox, Item::FishTank, Item::WindChime,
     Item::Painting, Item::Clock, Item::WallLamp, Item::Trophy, Item::WallShelf, Item::Mirror, Item::Ivy,
     Item::PottedTree, Item::Hedge, Item::StoneLamp, Item::Well, Item::Sundial, Item::Barrel, Item::Signpost, Item::Parasol, Item::FlagPole, Item::StringLights, Item::Brazier, Item::Bell, Item::Woodpile,
+    Item::PitProp, Item::MineLamp, Item::Track, Item::Cart, Item::Winch, Item::DrillRig, Item::Smelter,
 ];
 /// How much room a thing takes: radius, half length to either side, height, how high its top is if things can stand on it, and whether it stops a walker.
 #[derive(Clone, Copy)]
@@ -40,14 +41,19 @@ impl Item {
             Painting => (0.05, 0.36, 0.62, 0.0), Clock => (0.06, 0.16, 0.44, 0.0), WallLamp => (0.12, 0.0, 0.44, 0.0), Trophy => (0.20, 0.10, 0.5, 0.0), WallShelf => (0.13, 0.28, 0.10, 0.03), Mirror => (0.04, 0.20, 0.9, 0.0), Ivy => (0.06, 0.40, 1.3, 0.0),
             PottedTree => (0.26, 0.0, 1.9, 0.0), Hedge => (0.26, 0.42, 1.0, 0.0), StoneLamp => (0.24, 0.0, 1.25, 0.0), Well => (0.56, 0.0, 2.1, 0.0), Sundial => (0.26, 0.0, 1.0, 0.0), Barrel => (0.28, 0.0, 0.84, 0.84),
             Signpost => (0.10, 0.0, 1.7, 0.0), Parasol => (0.10, 0.0, 2.3, 0.0), FlagPole => (0.10, 0.0, 4.4, 0.0), StringLights => (0.08, 1.12, 2.2, 0.0), Brazier => (0.26, 0.0, 0.9, 0.0), Bell => (0.20, 0.34, 1.8, 0.0), Woodpile => (0.26, 0.40, 0.75, 0.0),
+            PitProp => (0.16, 0.0, 2.3, 0.0), MineLamp => (0.14, 0.0, 1.8, 0.0), Track => (0.40, 0.42, 0.12, 0.0), Cart => (0.34, 0.26, 0.95, 0.0), Winch => (1.30, 0.0, 3.6, 0.0), DrillRig => (0.80, 0.0, 3.0, 0.0), Smelter => (0.66, 0.0, 2.3, 0.0),
         };
-        Bulk { r, long, tall, top, solid: r > 0.0 && !self.hung() && !self.dainty() && !matches!(self, Hammock | StringLights) }
+        Bulk { r, long, tall, top, solid: r > 0.0 && !self.hung() && !self.dainty() && !matches!(self, Hammock | StringLights | PitProp | MineLamp | Winch) }
     }
     /// Goes on a wall.
     pub fn hung(self) -> bool { matches!(self, Item::Painting | Item::Clock | Item::WallLamp | Item::Trophy | Item::WallShelf | Item::Mirror | Item::Ivy) }
     /// Small enough to stand on a table, or flat enough to walk over.
-    pub fn dainty(self) -> bool { matches!(self, Item::Rug | Item::Runner | Item::Vase | Item::Candles | Item::TeaSet | Item::Globe | Item::MusicBox | Item::FishTank) }
-    fn flat(self) -> bool { matches!(self, Item::Rug | Item::Runner) }
+    pub fn dainty(self) -> bool { matches!(self, Item::Rug | Item::Runner | Item::Vase | Item::Candles | Item::TeaSet | Item::Globe | Item::MusicBox | Item::FishTank | Item::Track) }
+    fn flat(self) -> bool { matches!(self, Item::Rug | Item::Runner | Item::Track) }
+    /// Goes along the way it is seen rather than across it.
+    fn along(self) -> bool { matches!(self, Item::PitProp | Item::Track | Item::Cart) }
+    /// Stands in or on the ground of an island.
+    fn earthly(self) -> bool { matches!(self, Item::Winch | Item::DrillRig) }
 }
 impl EdgeKind {
     /// Height as built, and half its thickness.
@@ -62,7 +68,7 @@ impl Piece {
         self.item().is_some_and(|i| !matches!(i, Item::Ramp | Item::Helm | Item::Sail | Item::Dredge)) || self.edge().is_some_and(EdgeKind::stands)
     }
     /// Never uses the grid.
-    pub fn always_free(self) -> bool { self.item().is_some_and(|i| i.hung() || i.dainty()) }
+    pub fn always_free(self) -> bool { self.item().is_some_and(|i| i.hung() || i.dainty() || i.along() || i.earthly()) }
 }
 /// Distance between two short segments given by middle, direction and half length.
 fn gap(a: (Vec2, Vec2, f32), b: (Vec2, Vec2, f32)) -> f32 {
@@ -109,7 +115,7 @@ impl World {
     }
     /// The highest thing to stand on at a place that is not above `y`.
     fn rest(&self, p: Vec2, y: f32, land: bool) -> Option<f32> {
-        let g = if land { Some(self.ground(p)).filter(|g| *g <= y) } else { None };
+        let g = if land { let g = self.foot(p, y); Some(g).filter(|g| *g <= y && !(self.worked(p) && self.rock(p.extend(y).xzy()))) } else { None };
         match (self.floor_in(land, p, y), g) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) }
     }
     /// The spot in view, in the raft's frame, and the wall in the way if there is one.
@@ -130,6 +136,12 @@ impl World {
             let t = n as f32 * 0.05;
             if t > limit || flat * t > 5.0 || best.is_some_and(|b| b.0 < t) { break; }
             let p = e + d * t;
+            if land && self.rock(p) && self.worked(p.xz()) {
+                // A wall of rock: the spot is at its foot.
+                let q = e + d * (t - 0.05) - d.xz().normalize_or_zero().extend(0.0).xzy() * if flat > 0.2 { 0.25 } else { 0.0 };
+                if let Some(f) = self.rest(q.xz(), q.y + 0.02, land) { best = Some((t, vec3(q.x, f, q.z))); }
+                break;
+            }
             if let Some(f) = self.rest(p.xz(), was + 0.01, land).filter(|f| p.y <= *f) { best = Some((t, vec3(p.x, f, p.z))); break; }
             was = p.y;
         }
@@ -163,6 +175,23 @@ impl World {
         let small = piece.item().is_some_and(|i| i.dainty() && !i.flat());
         let (mut p, mut wall) = self.sight(small)?;
         let mut yaw = to_me;
+        if piece.item().is_some_and(Item::along) { yaw += std::f32::consts::FRAC_PI_2; }
+        if piece == Piece::Track {
+            // Goes on where another length ends, straight or a little round.
+            let half = 0.625;
+            let next = self.rails(land).flat_map(|(c, s, y)| [(c, s, y), (c, -s, y)]).filter_map(|(c, s, y)| {
+                let end = c.xz() + s * half;
+                let way = spin(s, turn);
+                let m = end + way * half;
+                let d = m.distance(p.xz());
+                (d < 0.75 && (c.y - p.y).abs() < 1.0 && self.rails(land).all(|o| o.0.xz().distance(m) > 0.5 || (o.0.y - c.y).abs() > 1.0)).then_some((d, m, y + turn))
+            }).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, m, y)) = next { (p.x, p.z) = (m.x, m.y); if let Some(f) = self.rest(m, p.y + 0.8, land) { p.y = f; } yaw = y; }
+        } else if piece == Piece::Cart {
+            // Stands on a track that is near.
+            let on = self.rails(land).filter(|(c, ..)| (c.y - p.y).abs() < 1.0).map(|(c, s, y)| { let m = c.xz() + s * (p.xz() - c.xz()).dot(s).clamp(-0.6, 0.6); (m.distance(p.xz()), m, c.y, y) }).filter(|o| o.0 < 0.7).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, m, h, y)) = on { p = vec3(m.x, h, m.y); yaw = y; }
+        }
         if !piece.always_free() {
             // Backs up against a wall or a rail close by.
             for (k, v) in self.edges.iter().filter(|(k, v)| (k.2 >= LAND) == land && v.tall() > 0.0 && v.stands()) {
@@ -182,8 +211,13 @@ impl World {
         }
         Some((p, yaw, ""))
     }
-    /// Whether the piece in hand goes off the grid.
-    pub fn freely(&self) -> bool { let p = PIECES[self.piece].0; p.free() && (self.free || p.always_free()) }
+    /// Every length of track: its middle, which way it runs, and its yaw.
+    pub(super) fn rails(&self, land: bool) -> impl Iterator<Item = (Vec3, Vec2, f32)> + '_ {
+        let twist = if land { self.isle.as_ref().map_or(0.0, |i| i.rot) } else { 0.0 };
+        self.tiles.iter().filter(move |(k, t)| t.item == Item::Track && (k.2 >= LAND) == land && is_loose(k.2)).map(move |(k, t)| { let (c, s, _) = self.line(k, t); (c.extend(self.floor_y(k.2)).xzy(), s, self.facing(k, t) - twist) })
+    }
+    /// Whether the piece in hand goes off the grid. Under the ground there is none.
+    pub fn freely(&self) -> bool { let p = PIECES[self.piece].0; p.free() && (self.free || p.always_free() || self.below()) }
     pub fn set_free(&mut self, on: bool) {
         if self.free == on { return; }
         if !PIECES[self.piece].0.always_free() { self.turn = if on { self.turn * 2 % 24 } else { self.turn / 2 % 12 }; }
@@ -232,9 +266,16 @@ impl World {
         };
         let item = piece.item().unwrap_or(Item::None);
         if let (Some(i), true) = (&self.isle, land) {
-            let on_ground = !item.hung() && (self.ground(p) - y).abs() < 0.03;
-            if on_ground && o[1] < 0.12 { return "Too close to the water"; }
-            if on_ground && b.r + b.long > 0.3 && i.normal(c).y < 0.72 { return "The ground is too steep here"; }
+            let on_ground = !item.hung() && (self.foot(p, y + 0.1) - y).abs() < 0.03;
+            let cut = y < i.land(c) - DECK_Y - 0.05;
+            if on_ground && o[1] < 0.12 && !i.dry(c) { return "Too close to the water"; }
+            if on_ground && !cut && b.r + b.long > 0.3 && i.normal(c).y < 0.72 { return "The ground is too steep here"; }
+            if item.earthly() {
+                if !on_ground || !cut && i.has_deck(c) { return "This stands on the ground"; }
+                let wide = if item == Item::Winch { 1.9 } else { 1.0 };
+                if (0..8).any(|k| { let q = p + Vec2::from_angle(k as f32 * 0.785) * wide; (self.foot(q, y + 0.6) - y).abs() > 0.45 }) { return "Needs level ground"; }
+                if item == Item::Winch { if let Some(why) = i.refuses(self.shaft_at(o, 1)) { return why; } }
+            }
             if !item.flat() && i.solids().any(|(m, r, base)| m.distance(c) < r + b.r * 0.8 && o[1] > base - 2.0) { return "Clear this spot first"; }
         }
         if !item.flat() {
@@ -330,13 +371,16 @@ impl World {
         for (l, _) in ids {
             let (land, p, y) = (l >= LAND, self.spot(0, 0, l), self.floor_y(l));
             let Some(piece) = self.loose_piece(l) else { self.loose.remove(&l); continue };
+            // This one stands on the rim of its shaft.
+            if piece == Piece::Winch { continue; }
             if piece.item().is_some_and(Item::hung) {
                 let held = self.edges.iter().any(|(e, k)| k.hangs() && (e.2 >= LAND) == land && { let (v, n, f) = (p - self.edge_at(e), self.edge_out(e), self.floor_y(e.2)); v.dot(n).abs() < 0.3 && v.perp_dot(n).abs() < 0.75 && (f..f + k.tall()).contains(&y) });
                 if held { continue; }
             } else {
                 let small = piece.item().is_some_and(|i| i.dainty() && !i.flat());
                 let top = if small { self.tops_at(p, y + 0.15, land) } else { None };
-                let f = match (self.rest(p, y + 1.9, land), top) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) };
+                let near = if land && self.worked(p) { [1.9, 1.0, 0.3, 0.05].into_iter().find_map(|up| self.rest(p, y + up, land)) } else { self.rest(p, y + 1.9, land) };
+                let f = match (near, top) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) };
                 if let Some(f) = f { if (f - y).abs() > 0.02 { if let Some(o) = self.loose.get_mut(&l) { o[1] += f - y; } } continue; }
             }
             self.loose.remove(&l);
@@ -384,7 +428,7 @@ mod tests {
     }
     #[test]
     fn every_piece_knows_its_size() {
-        assert_eq!(PIECES.len(), Piece::Woodpile as usize - Piece::Stool as usize + 61);
+        assert_eq!(PIECES.len(), 60 + DECOR.len());
         for (n, i) in DECOR.iter().enumerate() {
             assert_eq!(Piece::item(PIECES[60 + n].0), Some(*i), "{:?}", PIECES[60 + n].0);
             assert_eq!(*i as usize - Item::Stool as usize, n);
@@ -392,14 +436,14 @@ mod tests {
         }
         // The models fit the room given to them.
         for p in PIECES.iter().filter_map(|p| p.0.item()).filter(|i| *i as usize >= Item::Stool as usize) {
-            let m = crate::mesh::build(crate::mesh::ALL[crate::mesh::Id::Stool as usize + p as usize - Item::Stool as usize]);
+            let m = crate::mesh::build(crate::scene::item_id(p));
             let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
             for v in m.v.chunks(crate::mesh::STRIDE) { let q = vec3(v[0], v[1], v[2]); lo = lo.min(q); hi = hi.max(q); }
             let b = p.bulk();
             println!("{p:?}: {lo:.2} {hi:.2}  room r {} long {} tall {}", b.r, b.long, b.tall);
-            assert!(m.v.len() > 200 && lo.y > if p.hung() { -b.tall * 0.65 - 0.12 } else { -0.03 }, "{p:?} {lo}");
+            assert!(m.v.len() > 200 && lo.y > if p.hung() { -b.tall * 0.65 - 0.12 } else { if p as usize >= Item::PitProp as usize { -0.5 } else { -0.03 } }, "{p:?} {lo}");
             assert!((hi.y - lo.y - b.tall).abs() < 0.30 + b.tall * 0.12, "{p:?} is {} tall, not {}", hi.y - lo.y, b.tall);
-            assert!(hi.x.max(-lo.x) < b.r + b.long + 0.30 || matches!(p, Item::Parasol | Item::Signpost), "{p:?} is {} wide", hi.x);
+            assert!(hi.x.max(-lo.x) < b.r + b.long + 0.30 || matches!(p, Item::Parasol | Item::Signpost | Item::Winch | Item::DrillRig), "{p:?} is {} wide", hi.x);
         }
     }
     #[test]

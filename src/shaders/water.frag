@@ -1,5 +1,7 @@
 in vec3 vP; in vec2 vS; uniform sampler2D uRefl, uShore; uniform vec2 uRes; uniform float uSpeed; uniform vec4 uStacks[4]; out vec4 o;
 void main(){
+  // The sea stays out of what is dug into dry land.
+  if(uIsle.z>.5&&coveredAt(vP.xz-uIsle.xy)>1.5) discard;
   vec3 V=uCam-vP; float dist=length(V); V/=dist; vec2 q=vP.xz-uDrift.xz;
   vec2 n1=texture(uNrm,vec3(q*.11+uTime*vec2(.012,.02),12.)).xy*2.-1., n2=texture(uNrm,vec3(q.yx*.31-uTime*vec2(.03,.017),12.)).xy*2.-1.,n3=texture(uNrm,vec3(q*.027+uTime*.004,12.)).xy*2.-1.;
   float fade=1./(1.+dist*.02); vec2 sl=vS+(n1*.32+n2*.26*fade+n3*.22)*mix(.6,1.,fade);

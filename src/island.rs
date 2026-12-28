@@ -6,6 +6,9 @@ use glam::*;
 #[path = "beasts.rs"]
 mod beasts;
 pub use beasts::*;
+#[path = "dig.rs"]
+pub mod dig;
+pub use dig::{Bite, Lump, Ore};
 
 /// Metres between points of the height field.
 pub const CELL: f32 = 0.75;
@@ -36,11 +39,11 @@ pub const BIOMES: [Biome; 7] = [Biome::Bellgrove, Biome::Sporefen, Biome::Frostm
 pub enum Deep { Kelpwood, Shipgrave, Sunkencourt, Glowgarden, Smokers }
 impl Deep { pub fn name(self) -> &'static str { match self { Deep::Kelpwood => "The Kelpwood", Deep::Shipgrave => "The Barge Graves", Deep::Sunkencourt => "The Sunken Court", Deep::Glowgarden => "The Glow Garden", Deep::Smokers => "The Black Chimneys" } } }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell }
+pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell, PitProp, Track, Cart, MineLamp }
 impl PropKind {
     /// Collision radius at scale 1.
     pub fn radius(self) -> f32 {
-        match self { PropKind::BellTree => 0.32, PropKind::Spire => 0.55, PropKind::Column => 0.50, PropKind::Boulder => 0.95, PropKind::Vein => 0.6, PropKind::Tiles => 0.5, PropKind::Stone => 0.55, PropKind::Puffcap => 0.36, PropKind::FanTree => 0.24, PropKind::RimeTree => 0.30, PropKind::FireVent => 0.85, PropKind::SaltSpire => 0.75, PropKind::Beacon => 0.95, PropKind::Tower => 2.0, PropKind::Skull => 2.7, PropKind::Berg => 2.3, PropKind::Trader => 1.9, PropKind::Needle => 2.3, PropKind::Smoker => 0.6, PropKind::Vault => 1.2, _ => 0.0 }
+        match self { PropKind::BellTree => 0.32, PropKind::Spire => 0.55, PropKind::Column => 0.50, PropKind::Boulder => 0.95, PropKind::Cart => 0.55, PropKind::Vein => 0.6, PropKind::Tiles => 0.5, PropKind::Stone => 0.55, PropKind::Puffcap => 0.36, PropKind::FanTree => 0.24, PropKind::RimeTree => 0.30, PropKind::FireVent => 0.85, PropKind::SaltSpire => 0.75, PropKind::Beacon => 0.95, PropKind::Tower => 2.0, PropKind::Skull => 2.7, PropKind::Berg => 2.3, PropKind::Trader => 1.9, PropKind::Needle => 2.3, PropKind::Smoker => 0.6, PropKind::Vault => 1.2, _ => 0.0 }
     }
     /// How far it stands up from its foot, for hulls that might hit it. 0 for what a raft rides over.
     pub fn rise(self) -> f32 {
@@ -78,6 +81,13 @@ pub struct Island {
     pub h: Vec<f32>,
     /// The ground as it was before anything was dug, once something has been.
     pub(crate) raw: Vec<f32>,
+    /// The ground without anybody's digging, once there has been some.
+    pub(crate) whole: Vec<f32>,
+    pub dug: dig::Dug,
+    pub lumps: Vec<Lump>,
+    /// Places nobody may dig away, and how wide; ways into old mines and which way they lead.
+    pub keep: Vec<(Vec2, f32)>,
+    pub mouths: Vec<(Vec2, f32)>,
     /// Decks on the ground: middle, floor height. Under them no grass grows.
     pub decks: Vec<(Vec2, f32)>,
     /// Hexes with a deck, and the decks that stand in the water.
@@ -299,13 +309,20 @@ impl Island {
         const B: [&str; 7] = ["holm", "skerry", "reach", "crown", "mere", "rest", "fold"];
         let name = format!("{}{}", A[rng.idx(A.len())], B[rng.idx(B.len())]);
         let name = biome.title().map_or(name, str::to_string);
-        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), n, half, h, raw: vec![], decks: vec![], built: Default::default(), piers: vec![], cut: 0, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
+        let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), n, half, h, raw: vec![], whole: vec![], dug: Default::default(), lumps: vec![], keep: vec![], mouths: vec![], decks: vec![], built: Default::default(), piers: vec![], cut: 0, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
         if biome == Biome::Bluehole { isle.deep = Deep::Glowgarden; }
         if biome == Biome::Shoals { isle.deep = Deep::Shipgrave; }
         if biome == Biome::Stair { isle.deep = Deep::Sunkencourt; }
         isle.populate(&mut rng);
         isle.stock_sea(&mut rng);
         for (n, p) in isle.props.iter_mut().enumerate() { p.id = n as u16; }
+        // What came later has its own dice, so that older saves find everything where it was.
+        isle.keep.push((isle.props[0].pos.xz(), 2.4));
+        let mut rng = Rng(seed ^ 0x6d1e_55a1 | 1);
+        for _ in 0..4 { rng.next(); }
+        isle.lay_ore(&mut rng);
+        let ids = isle.props.len() as u16;
+        isle.workings(&mut rng, ids);
         isle
     }
     fn at(&self, x: usize, y: usize) -> f32 { self.h[y.min(self.n - 1) * self.n + x.min(self.n - 1)] }
@@ -316,13 +333,14 @@ impl Island {
         self.fallen.retain(|f| f.1 < 3.6);
     }
     /// Height at a point in island space.
-    pub fn local(&self, p: Vec2) -> f32 {
+    pub fn local(&self, p: Vec2) -> f32 { self.sample(&self.h, p) }
+    fn sample(&self, h: &[f32], p: Vec2) -> f32 {
         let g = (p + self.half) / CELL;
         if g.x < 0.0 || g.y < 0.0 || g.x >= (self.n - 1) as f32 || g.y >= (self.n - 1) as f32 { return DEEP - 6.0; }
-        let (x, y) = (g.x as usize, g.y as usize);
+        let i = g.y as usize * self.n + g.x as usize;
         let f = g - g.floor();
-        let a = self.at(x, y) + (self.at(x + 1, y) - self.at(x, y)) * f.x;
-        let b = self.at(x, y + 1) + (self.at(x + 1, y + 1) - self.at(x, y + 1)) * f.x;
+        let a = h[i] + (h[i + 1] - h[i]) * f.x;
+        let b = h[i + self.n] + (h[i + self.n + 1] - h[i + self.n]) * f.x;
         a + (b - a) * f.y
     }
     pub fn height(&self, world: Vec2) -> f32 { self.local(self.to(world)) }
@@ -513,7 +531,7 @@ impl Island {
     /// Digs the ground away where decks lie in it. Give every deck that has no other below.
     pub fn carve(&mut self, decks: Vec<(Vec2, f32)>) {
         if decks == self.decks { return; }
-        if self.raw.is_empty() { self.raw = self.h.clone(); }
+        if self.raw.is_empty() { self.raw = if self.whole.is_empty() { self.h.clone() } else { self.whole.clone() }; }
         let was = std::mem::replace(&mut self.h, self.raw.clone());
         for (c, floor) in &decks {
             let g = (*c + self.half) / CELL;
@@ -528,11 +546,12 @@ impl Island {
         self.piers = decks.iter().filter(|d| self.local(d.0) < -0.2).map(|d| d.0).collect();
         self.decks = decks;
         self.cut += 1;
+        if !self.whole.is_empty() { self.whole = self.h.clone(); self.sink_all(); }
         // What stands beside a cut settles into it.
         let old = std::mem::replace(&mut self.h, was);
         let before: Vec<f32> = self.props.iter().map(|p| self.local(p.pos.xz())).collect();
         self.h = old;
-        for (k, b) in before.into_iter().enumerate() { let now = self.local(self.props[k].pos.xz()); if now != b { self.props[k].pos.y += now - b; } }
+        for (k, b) in before.into_iter().enumerate() { let now = self.local(self.props[k].pos.xz()); if now != b && (self.props[k].pos.y - b).abs() < 1.5 { self.props[k].pos.y += now - b; } }
     }
     /// Clears what would stand or graze inside a building.
     pub fn clear_built(&mut self) {
