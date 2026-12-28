@@ -4,6 +4,7 @@ vec2 wr(vec2 i,float p){ return mod(i,p); }
 float pn(vec2 u,float p){ u*=p; vec2 i=floor(u),f=fract(u); f=f*f*(3.-2.*f); return mix(mix(hash1(wr(i,p)),hash1(wr(i+vec2(1,0),p)),f.x),mix(hash1(wr(i+vec2(0,1),p)),hash1(wr(i+1.,p)),f.x),f.y); }
 float pf(vec2 u,float p){ float a=.5,s=0.; for(int i=0;i<6;i++){ s+=a*pn(u+float(i)*.37,p); p*=2.; a*=.5; } return s; }
 vec3 wor(vec2 u,float p){ u*=p; vec2 i=floor(u),f=fract(u); float a=9.,b=9.,id=0.; for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){ vec2 g=vec2(x,y); vec2 h=hash2(wr(i+g,p)+p); float d=length(g+h-f); if(d<a){b=a;a=d;id=h.x;}else if(d<b)b=d; } return vec3(a,b,id); }
+float pq(vec2 u,vec2 p){ u*=p; vec2 i=floor(u),f=fract(u); f=f*f*(3.-2.*f); return mix(mix(hash1(mod(i,p)),hash1(mod(i+vec2(1,0),p)),f.x),mix(hash1(mod(i+vec2(0,1),p)),hash1(mod(i+1.,p)),f.x),f.y); }
 struct M{ float h; vec3 c; float r,m; };
 M mat(vec2 u){
   M o; float n=pf(u,4.), f=pf(u+.31,16.); vec3 w;
@@ -27,6 +28,10 @@ M mat(vec2 u){
   else if(uMat==15){ vec2 q=vec2(u.x,u.y); float a=pn(vec2(q.x+pn(q,6.)*.08,q.y*.25),24.), b=1.-abs(pf(vec2(q.x*1.,q.y*.25)+.2,12.)*2.-1.); float cr=smoothstep(.45,.95,b); o.h=.30*cr+.14*a+.05*f; o.c=mix(vec3(.24,.19,.15),vec3(.58,.52,.45),cr*.6+a*.35)*(.75+.5*n); o.c=mix(o.c,vec3(.46,.52,.36),smoothstep(.60,.75,n)*.45); o.r=.92; o.m=0.; }
   else if(uMat==16){ float s=pf(vec2(u.x,u.y*3.)*1.,3.), g=pf(u+.6,24.), c2=1.-abs(pf(u+.13,4.)*2.-1.); float crack=smoothstep(.93,.99,c2)*.45; o.h=.42*s+.12*g-.10*crack; o.c=mix(vec3(.34,.33,.32),vec3(.64,.62,.58),s*.8+g*.25)*(.80+.3*g)*(1.-.45*crack); o.c=mix(o.c,vec3(.62,.60,.42),smoothstep(.62,.74,pf(u+.8,9.))*.30); o.r=.88; o.m=0.; }
   else if(uMat==17){ float a=pn(vec2(u.x,u.y*.25),96.); o.h=a*.05; o.c=vec3(.70)*(.72+.45*a)*(.88+.24*n); o.r=.86; o.m=0.; }
+  else if(uMat==18){ vec2 g=u*128.; float s=.5+.25*(sin(g.x*2.*PI)+sin(g.y*2.*PI)), sl=pq(u,vec2(10,128))*.5+pq(u+.3,vec2(128,10))*.5; o.h=s*.05+n*.09+sl*.03; o.c=vec3(.93,.92,.89)*(.80+.14*s+.16*sl); o.r=.90; o.m=0.; }
+  else if(uMat==19){ float be=pq(u,vec2(5,2))*.05, b=pq(u+vec2(be,0),vec2(22,2)), g=pq(u+vec2(be,0),vec2(120,6)), k=pq(u+vec2(be,.3),vec2(256,24)), r=abs(fract(b*2.6+pq(u,vec2(4,1))*1.6)*2.-1.), po=smoothstep(.80,.92,k);
+    o.h=.05*g+.06*r-.05*po; o.c=mix(vec3(.60,.52,.42),vec3(.84,.76,.64),r*.45+g*.35+.2*n)*(1.-.28*po); o.r=.58+.16*g; o.m=0.; }
+  else if(uMat==20){ float s=pf(u,3.), g=pf(u+.6,32.), c2=1.-abs(pf(u+.13,5.)*2.-1.), crack=smoothstep(.945,.99,c2), ba=smoothstep(.60,.66,s+.10*g); o.h=.22*s+.10*g-.10*crack-.14*ba; o.c=mix(vec3(.88,.86,.80),vec3(.74,.70,.62),smoothstep(.35,.65,n))*(.86+.20*g)*(1.-.40*crack); o.c=mix(o.c,vec3(.56,.52,.47)*(.7+.6*g),ba); o.r=.92; o.m=0.; }
   else { o.h=.55*pf(u,5.)+.25*(1.-abs(pf(u+.5,7.)*2.-1.)); o.c=vec3(.5); o.r=.1; o.m=0.; }
   return o;
 }

@@ -23,7 +23,11 @@ pub const BARK: f32 = 15.0;
 pub const ROCK: f32 = 16.0;
 /// Fur is last: shells use 17.0 to 17.9 to say how far out they are.
 pub const FUR: f32 = 17.0;
-pub const LAYERS: i32 = 18;
+/// Woven cloth, planed timber and limewash. They are near white, so any colour works on them.
+pub const LINEN: f32 = 18.0;
+pub const TIMBER: f32 = 19.0;
+pub const PLASTER: f32 = 20.0;
+pub const LAYERS: i32 = 21;
 pub const STRIDE: usize = 14;
 
 pub struct Mb {
@@ -37,11 +41,13 @@ pub struct Mb {
     pub sway: f32,
     pub col: Vec3,
     pub scale: f32,
+    /// Axis along which timber grain runs, and where on the plank it was cut.
+    grain: (usize, Vec2),
 }
 pub(crate) type P2 = (f32, f32);
 impl Mb {
     pub fn new() -> Self {
-        Mb { v: vec![], i: vec![], extra: vec![], m: Mat4::IDENTITY, mat: 0.0, emi: 0.0, sway: 0.0, col: Vec3::ONE, scale: 0.6 }
+        Mb { v: vec![], i: vec![], extra: vec![], m: Mat4::IDENTITY, mat: 0.0, emi: 0.0, sway: 0.0, col: Vec3::ONE, scale: 0.6, grain: (1, Vec2::ZERO) }
     }
     pub(crate) fn set(&mut self, mat: f32, col: Vec3) -> &mut Self {
         self.mat = mat;
@@ -70,6 +76,12 @@ impl Mb {
     }
     pub(crate) fn uv(&self, p: Vec3, n: Vec3) -> Vec2 {
         let a = n.abs();
+        if self.mat == TIMBER {
+            // Along the plank wherever that shows; its ends show across it.
+            let k = if a.y > a.x && a.y > a.z { 1 } else if a.x > a.z { 0 } else { 2 };
+            let g = if self.grain.0 == k { (k + 1) % 3 } else { self.grain.0 };
+            return vec2(p[3 - k - g], p[g]) * self.scale + self.grain.1;
+        }
         self.scale * if a.y > a.x && a.y > a.z { p.xz() } else if a.x > a.z { vec2(p.z, p.y) } else { p.xy() }
     }
     /// Flat convex polygon.
@@ -80,6 +92,8 @@ impl Mb {
     }
     /// Box with chamfered edges.
     pub(crate) fn cube(&mut self, c: Vec3, h: Vec3, b: f32) {
+        let cut = |k: Vec3| ((c + h * 1.7).dot(k).sin() * 437.58).fract().abs();
+        self.grain = (if h.x > h.y && h.x > h.z { 0 } else if h.z > h.y { 2 } else { 1 }, vec2(cut(vec3(12.9, 78.2, 37.7)), cut(vec3(39.3, 11.1, 83.1))));
         let s = [1.0f32, -1.0];
         let pt = |sg: Vec3, ax: usize| {
             let mut v = sg * (h - Vec3::splat(b));
@@ -111,6 +125,7 @@ impl Mb {
                 out(self, vec![pt(g, 0), pt(g, 1), pt(g, 2)]);
             }}}
         }
+        self.grain = (1, Vec2::ZERO);
     }
     /// Surface of revolution around y. Profile runs (radius, y) from bottom to top.
     pub(crate) fn lathe(&mut self, prof: &[P2], n: usize, flat: bool, rot: f32) {
@@ -239,7 +254,9 @@ ids!(Deck, Float, Struts, Ramp, Rail, Wall, Porthole, Canopy, Still, StillWater,
     BellTree, Spire, Column, RuinArch, RingRuin, Boulder, Vein, Reeds, GlassNode, Stone, CoralA, CoralB, Crab, Fish, Skimmer,
     Helm, Wheel, Mast, Yard, Cloth, Engine, Flywheel, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Buoy, Giant, Hulk,
     Bench, Kiln, Galley, Crate, Hold, Mill, MillRotor, Condenser, Hothouse, Dredge, ArcLamp, Table, Fern, Bulwark, Window, Armour, Cutter, Glaive, Caster, Dart, Sled, Mirehorn, Sailback, Glowslug, Sandmaw, Needlejaw, Squid, Kitewing, Smoker, Sponge, SeaFan, Anemone, Vault, DiveBell,
-    Steps, StoneWall, Picket, GateFrame, GateLeaf, Thatch, Steeple, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue, Post, Footing, Flame);
+    Steps, StoneWall, Picket, GateFrame, GateLeaf, Thatch, Steeple, Campfire, Bed, Garden, Chair, Shelf, LampPost, FlowerBed, Fountain, Statue, Post, Footing, Flame,
+    Stool, Sofa, Desk, Bookcase, Wardrobe, Screen, Rug, Runner, Fireplace, Telescope, Vase, Candles, TeaSet, Globe, MusicBox, FishTank, WindChime, Painting, Clock, WallLamp, Trophy, WallShelf, Mirror, Ivy, PottedTree, Hedge, StoneLamp, Well, Sundial, Barrel, Signpost, Parasol, FlagPole, StringLights, Brazier, Bell, Woodpile,
+    GlobeBall, MusicTop, ChimeTubes, ClockHand, BellBody, Flag);
 
 const WHITE: Vec3 = Vec3::ONE;
 const PATINA: Vec3 = Vec3::new(0.85, 1.0, 1.0);
@@ -1047,7 +1064,7 @@ pub fn build(id: Id) -> Mb {
         }
         Id::Count => {}
         Id::Hulk => return build(Id::Wreck),
-        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) { crate::nature::build(id, m) },
+        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) { crate::nature::build(id, m) },
     }
     b
 }

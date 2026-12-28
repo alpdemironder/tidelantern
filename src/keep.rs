@@ -92,7 +92,7 @@ impl World {
     pub fn near_stations(&self) -> u8 {
         if self.swimming { return 0; }
         let me = self.pos.xz();
-        self.tiles.iter().filter(|(k, _)| self.beside(k.2) && self.spot(k.0, k.1, k.2).distance(me) < 4.4).fold(0, |b, (_, t)| b | match t.item.station() { Some(At::Bench) => 1, Some(At::Kiln) => 2, Some(At::Galley) => 4, _ => if t.item == Item::Campfire { 8 } else { 0 } })
+        self.tiles.iter().filter(|(k, _)| self.beside(k.2) && self.spot(k.0, k.1, k.2).distance(me) < 4.4).fold(0, |b, (_, t)| b | match t.item.station() { Some(At::Bench) => 1, Some(At::Kiln) => 2, Some(At::Galley) => 4, _ => if t.item.hearth() { 8 } else { 0 } })
     }
     /// Why a recipe cannot be made now, or an empty string.
     pub fn cannot(&self, n: usize) -> &'static str {

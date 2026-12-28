@@ -7,9 +7,9 @@ void main(){
   if(uGhost>.5){ float f=pow(1.-abs(dot(N,V)),2.); float s=.5+.5*sin((vP.x+vP.y+vP.z)*26.-uTime*5.);
     o=vec4(uGhostCol*(.5+f*1.8+smoothstep(.7,1.,s)*.8),.28+f*.5+smoothstep(.75,.95,s)*.25); return; }
   if(dot(N,V)<0.) N=-N;
-  float fur=vL>16.95?(vL-17.)/.9:-1.;
+  float fur=vL>16.95&&vL<17.95?(vL-17.)/.9:-1.;
   if(fur>.02){ vec2 g=vU*105.; vec2 q=fract(g)-.5; float r=hash1(floor(g)); if(length(q)>.62*(1.-fur*.85)||r<fur*.72) discard; }
-  float lay=min(vL,17.); vec4 ta=texture(uAlb,vec3(vU,lay)), tn=texture(uNrm,vec3(vU,lay));
+  float lay=vL<17.95?min(vL,17.):vL; vec4 ta=texture(uAlb,vec3(vU,lay)), tn=texture(uNrm,vec3(vU,lay));
   vec3 alb=ta.rgb*ta.rgb*vC; float metal=ta.a, rough=clamp(tn.z,.06,1.), ao=mix(.45,1.,tn.w);
   // Tangent frame from screen derivatives.
   vec3 dx=dFdx(vP),dy=dFdy(vP); vec2 ux=dFdx(vU),uy=dFdy(vU);

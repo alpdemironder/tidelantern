@@ -16,7 +16,7 @@ const DUG: f32 = 1.6;
 const POSTS: f32 = 7.0;
 
 /// Top level of the raft or of a camp, whichever a level belongs to.
-pub fn top_of(l: i32) -> i32 { if l >= LAND { LAND + STOREYS } else { MAX_LEVEL } }
+pub fn top_of(l: i32) -> i32 { if is_loose(l) { l } else if l >= LAND { LAND + STOREYS } else { MAX_LEVEL } }
 /// Turns are counted in steps of 30 degrees; `Tile::rot` keeps the six sides first and the half steps after them.
 pub fn rot_from(a: u8) -> u8 { let a = a % 12; if a % 2 == 0 { a / 2 } else { a / 2 + 6 } }
 pub fn steps_of(rot: u8) -> u8 { let r = rot % 12; if r < 6 { r * 2 } else { (r - 6) * 2 + 1 } }
@@ -26,24 +26,29 @@ pub fn steps_of(rot: u8) -> u8 { let r = rot % 12; if r < 6 { r * 2 } else { (r 
 pub struct Ground { pub y0: f32, pub mid: (i32, i32) }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Camp {
-    pub ground: Ground,
+    /// None where only loose pieces stand.
+    #[serde(default)]
+    pub ground: Option<Ground>,
     /// When it was last looked after, in days.
     pub seen: f32,
     pub tiles: Vec<(Key, Tile)>,
     pub edges: Vec<(EdgeKey, EdgeKind)>,
     #[serde(default)]
     pub glazes: Vec<(EdgeKey, u8)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loose: Vec<(i32, Pose)>,
 }
 impl Camp {
     /// Drops what cannot be right in a damaged save.
     pub fn sound(mut self) -> Camp {
-        let ok = |q: i32, r: i32, l: i32| q.abs() < 90 && r.abs() < 90 && (LAND..=top_of(LAND) + 1).contains(&l);
+        let ok = |q: i32, r: i32, l: i32| q.abs() < 90 && r.abs() < 90 && ((LAND..=top_of(LAND) + 1).contains(&l) || l >= LOOSE);
         self.tiles.retain(|(k, _)| ok(k.0, k.1, k.2));
         self.edges.retain(|(e, _)| ok(e.0, e.1, e.2) && e.3 < 3);
+        self.loose = pair(std::mem::take(&mut self.loose), &mut self.tiles, &mut self.edges, true);
         self.tiles.truncate(3000);
         self.edges.truncate(6000);
         for (_, t) in &mut self.tiles { t.sound(); }
-        if !self.ground.y0.is_finite() { self.ground.y0 = 0.0; }
+        self.ground = self.ground.filter(|g| g.y0.is_finite());
         self
     }
 }
@@ -56,7 +61,7 @@ impl Tile {
 
 impl World {
     // ---- where things are -------------------------------------------------------
-    pub fn decks(&self) -> usize { self.tiles.keys().filter(|k| k.2 < LAND).count() }
+    pub fn decks(&self) -> usize { self.tiles.keys().filter(|k| (0..LAND).contains(&k.2)).count() }
     /// The player is on an island, or in the air above one.
     pub fn on_land(&self) -> bool {
         if self.swimming { return false; }
@@ -69,11 +74,11 @@ impl World {
     pub fn off_grid(&self, p: Vec2, l: i32) -> Vec2 { if l < LAND { p } else { self.isle.as_ref().map_or(p, |i| i.out(p)) } }
     pub(super) fn grid_dir(&self, d: Vec2, land: bool) -> Vec2 { if land { self.isle.as_ref().map_or(d, |i| spin(d, i.rot)) } else { d } }
     /// Middle of a hex in the raft's frame.
-    pub fn spot(&self, q: i32, r: i32, l: i32) -> Vec2 { self.off_grid(center(q, r), l) }
+    pub fn spot(&self, q: i32, r: i32, l: i32) -> Vec2 { self.off_grid(self.mid(q, r, l), l) }
     /// Height of a floor in the raft's frame.
-    pub fn floor_y(&self, l: i32) -> f32 { if l < LAND { l as f32 * LEVEL_H } else { self.camp.map_or(-900.0, |c| c.y0) + (l - LAND) as f32 * LEVEL_H - DECK_Y } }
-    pub(super) fn edge_at(&self, e: &EdgeKey) -> Vec2 { self.off_grid(edge_mid(e), e.2) }
-    pub(super) fn edge_out(&self, e: &EdgeKey) -> Vec2 { let d = dir_vec(e.3 as usize); if e.2 < LAND { d } else { self.isle.as_ref().map_or(d, |i| spin(d, -i.rot)) } }
+    pub fn floor_y(&self, l: i32) -> f32 { if is_loose(l) { self.loose.get(&l).map_or(-900.0, |p| p[1] - if l < 0 { 0.0 } else { DECK_Y }) } else if l < LAND { l as f32 * LEVEL_H } else { self.camp.map_or(-900.0, |c| c.y0) + (l - LAND) as f32 * LEVEL_H - DECK_Y } }
+    pub(super) fn edge_at(&self, e: &EdgeKey) -> Vec2 { self.off_grid(self.loose.get(&e.2).map_or_else(|| edge_mid(e), |p| vec2(p[0], p[2])), e.2) }
+    pub(super) fn edge_out(&self, e: &EdgeKey) -> Vec2 { self.off_dir(self.loose.get(&e.2).map_or_else(|| dir_vec(e.3 as usize), |p| yaw_out(p[3])), e.2) }
     /// Which way steps lead from their edge, on their own grid: away from the deck.
     pub fn steps_out(&self, e: &EdgeKey) -> Vec2 { let d = dir_vec(e.3 as usize); if self.tiles.contains_key(&(e.0, e.1, e.2)) { d } else { -d } }
     /// Every hex over a place: of the raft, and of the camp.
@@ -195,22 +200,35 @@ impl World {
     }
 
     // ---- turning --------------------------------------------------------------------
-    /// The thing in view that a turn would apply to, while building.
-    pub fn turnable(&self) -> Option<Key> {
-        if self.tool != 2 || PIECES[self.piece].0.edge().is_some() { return None; }
-        match self.point(Piece::Dismantle)? { Target::Tile(k) => self.tiles.get(&k).filter(|t| !t.item.fixed()).map(|_| k), _ => None }
+    /// The thing in view that a turn would apply to, while building: only when the piece in hand has no place there.
+    pub fn turnable(&self) -> Option<Target> {
+        let p = PIECES[self.piece].0;
+        if self.tool != 2 { return None; }
+        let turns = p.edge().is_some() || p.item().is_some_and(|i| !i.fixed());
+        if turns && self.ghost().is_some_and(|g| g.ok || g.why == "Not enough salvage") { return None; }
+        let t = self.point(Piece::Dismantle)?;
+        match t {
+            Target::Edge(e) => is_loose(e.2),
+            Target::Tile(k) if is_loose(k.2) => self.tiles.get(&k).is_some_and(|t| !t.item.hung()),
+            Target::Tile(k) => p.edge().is_none() && self.tiles.get(&k).is_some_and(|t| !t.item.fixed()),
+        }.then_some(t)
     }
     /// Turns what already stands there.
     pub fn turn_placed(&mut self, back: bool) {
-        let Some(k) = self.turnable() else { return };
-        let t = self.tiles.get_mut(&k).unwrap();
-        let by = if t.item == Item::Ramp { 2 } else { 1 };
-        t.rot = rot_from(steps_of(t.rot) + if back { 12 - by } else { by });
+        let Some(t) = self.turnable() else { return };
+        let l = match t { Target::Tile(k) => k.2, Target::Edge(e) => e.2 };
+        if let Some(o) = self.loose.get_mut(&l) { o[3] = (o[3] + if back { -TICK } else { TICK }) % std::f32::consts::TAU; }
+        else if let Target::Tile(k) = t {
+            let t = self.tiles.get_mut(&k).unwrap();
+            let by = if t.item == Item::Ramp { 2 } else { 1 };
+            t.rot = rot_from(steps_of(t.rot) + if back { 12 - by } else { by });
+        }
         self.rev += 1;
         self.event("turn", "");
     }
     /// Turns the piece in hand.
     pub fn turn_piece(&mut self, back: bool) {
+        if self.freely() { self.turn = (self.turn + if back { 23 } else { 1 }) % 24; return; }
         let p = PIECES[self.piece].0;
         let by = if p.edge().is_some() || p == Piece::Ramp { 2 } else { 1 };
         self.turn = (self.turn + if back { 12 - by } else { by }) % 12;
@@ -221,11 +239,11 @@ impl World {
     pub(super) fn break_ground(&mut self, k: Key) { if self.camp.is_none() { self.camp = Some(self.ground_for(k.0, k.1)); } }
     /// After decks came or went: digs the ground, clears it, and keeps the builder on top.
     pub(super) fn settle(&mut self) {
-        let base: Vec<(Vec2, f32)> = self.tiles.keys().filter(|k| k.2 >= LAND && !self.tiles.contains_key(&(k.0, k.1, k.2 - 1))).map(|k| (center(k.0, k.1), self.floor_y(k.2) + DECK_Y)).collect();
+        let base: Vec<(Vec2, f32)> = self.tiles.keys().filter(|k| (LAND..LOOSE).contains(&k.2) && !self.tiles.contains_key(&(k.0, k.1, k.2 - 1))).map(|k| (center(k.0, k.1), self.floor_y(k.2) + DECK_Y)).collect();
         if base.is_empty() {
             self.camp = None;
-            self.edges.retain(|e, _| e.2 < LAND);
-            self.glazes.retain(|e, _| e.2 < LAND);
+            self.edges.retain(|e, _| !(LAND..LOOSE).contains(&e.2));
+            self.glazes.retain(|e, _| !(LAND..LOOSE).contains(&e.2));
         }
         if let Some(i) = &mut self.isle { i.carve(base); i.clear_built(); }
     }
@@ -235,9 +253,9 @@ impl World {
         if self.on_land() && hex_at(self.on_grid(self.pos.xz(), LAND)) == (k.0, k.1) && self.pos.y < f && f - self.pos.y < 2.2 { self.pos.y = f; }
     }
     fn pack_camp(&self) -> Option<(Cell, Camp)> {
-        let (i, ground) = (self.isle.as_ref()?, self.camp?);
+        let i = self.isle.as_ref().filter(|_| self.settled())?;
         Some((i.cell, Camp {
-            ground, seen: self.time,
+            ground: self.camp, seen: self.time, loose: self.loose.range(LOOSE..).map(|(l, p)| (*l, *p)).collect(),
             tiles: self.tiles.iter().filter(|(k, _)| k.2 >= LAND).map(|(k, t)| (*k, t.clone())).collect(),
             edges: self.edges.iter().filter(|(k, _)| k.2 >= LAND).map(|(k, t)| (*k, *t)).collect(),
             glazes: self.glazes.iter().filter(|(k, _)| k.2 >= LAND).map(|(k, t)| (*k, *t)).collect(),
@@ -245,11 +263,13 @@ impl World {
     }
     pub(super) fn all_camps(&self) -> Vec<(Cell, Camp)> { self.pack_camp().into_iter().chain(self.camps.iter().map(|(c, k)| (*c, k.clone()))).collect() }
     /// Cells of the chart where something has been built.
-    pub fn camp_cells(&self) -> Vec<Cell> { self.camp.and(self.isle.as_ref()).map(|i| i.cell).into_iter().chain(self.camps.keys().copied()).collect() }
+    pub fn camp_cells(&self) -> Vec<Cell> { self.isle.as_ref().filter(|_| self.settled()).map(|i| i.cell).into_iter().chain(self.camps.keys().copied()).collect() }
     /// Leaves the island in sight behind, camp and all.
     pub fn drop_isle(&mut self) {
-        if let Some((c, k)) = self.pack_camp() { self.camps.insert(c, k); }
-        if self.camp.take().is_some() {
+        if let Some((c, k)) = self.pack_camp() {
+            self.camps.insert(c, k);
+            self.camp = None;
+            self.loose.retain(|l, _| *l < LAND);
             self.tiles.retain(|k, _| k.2 < LAND);
             self.edges.retain(|k, _| k.2 < LAND);
             self.glazes.retain(|k, _| k.2 < LAND);
@@ -264,7 +284,8 @@ impl World {
     pub(super) fn pitch_camp(&mut self) {
         let Some(c) = self.isle.as_ref().and_then(|i| self.camps.remove(&i.cell)) else { return };
         let secs = if self.net.role == Role::Guest { 0.0 } else { ((self.time - c.seen) * DAY_LEN).clamp(0.0, 9000.0) };
-        self.camp = Some(c.ground);
+        self.camp = c.ground;
+        self.loose.extend(c.loose);
         for (k, mut t) in c.tiles {
             match t.item { Item::Still => t.grow = (t.grow + secs / 28.0).min(3.0), Item::Planter => t.grow = (t.grow + secs / 80.0).min(1.0), Item::Garden => t.grow = (t.grow + secs / 150.0).min(1.0), _ => {} }
             self.tiles.insert(k, t);
@@ -273,6 +294,7 @@ impl World {
         self.glazes.extend(c.glazes);
         self.rev += 1;
         self.settle();
+        self.drop_loose();
     }
     /// The levellest open ground of the island, on its own grid.
     pub fn level_spot(&self) -> Option<(i32, i32)> {
@@ -456,7 +478,7 @@ pub(super) mod tests {
         assert!(v.load(&text));
         let all = v.all_camps();
         assert_eq!((all.len(), all[0].1.tiles.len(), all[0].1.edges.len(), all[0].1.glazes.len()), (1, 2, 1, 1));
-        assert_eq!(Some(all[0].1.ground), camp);
+        assert_eq!(all[0].1.ground, camp);
         assert_eq!(v.decks(), w.decks());
     }
     #[test]
@@ -494,6 +516,7 @@ pub(super) mod tests {
             // What stands there turns too.
             put(&mut w, Piece::Chair).unwrap();
             let k = w.turnable().expect("the chair can be turned");
+            let Target::Tile(k) = k else { panic!() };
             let rot = w.tiles[&k].rot;
             w.turn_placed(false);
             assert_eq!(steps_of(w.tiles[&k].rot), (steps_of(rot) + 1) % 12);

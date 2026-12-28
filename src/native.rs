@@ -124,6 +124,8 @@ impl App {
             "set_glaze" => g.set_glaze(f(0) as u8),
             "set_fold" => g.set_fold(f(0) as u8),
             "rotate" => g.rotate(b(0)),
+            "set_free" => g.set_free(b(0)),
+            "lift" => g.lift(),
             "undo" => g.undo(),
             "pick" => g.pick(),
             "anchor" => g.anchor(),

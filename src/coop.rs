@@ -16,7 +16,7 @@ const ALL: u8 = 255;
 /// Seconds without a word before a friend counts as gone.
 const SILENT: f32 = 20.0;
 /// What everybody aboard hears of.
-const SHARED: [&str; 21] = ["night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
+const SHARED: [&str; 23] = ["tune", "bell", "night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
 /// What a guest's own game may say; the rest comes from the host.
 const OWN: [&str; 5] = ["foot_deck", "foot_sand", "step", "splash", "draw"];
 
@@ -37,7 +37,7 @@ macro_rules! keeper {
 keeper! {
     pos: Vec3, vel: Vec3, eye_y: f32, yaw: f32, pitch: f32, swimming: bool, grounded: bool, bob: f32, vigor: f32, water: f32, food: f32,
     pack: Bag, kit: [u8; KIT], chest: Option<Key>, arm: usize, wind_up: f32, ammo: u8, tired: f32, moves: Moves, faced: f32, crushed: f32, full_told: f32,
-    tool: usize, piece: usize, turn: u8, tether: Tether, head: Vec3, head_vel: Vec3, swing: f32, hurt: f32, glaze: u8, fold: u8, helm: bool, trading: bool,
+    tool: usize, piece: usize, turn: u8, tether: Tether, head: Vec3, head_vel: Vec3, swing: f32, hurt: f32, glaze: u8, fold: u8, free: bool, helm: bool, trading: bool,
     ashore: bool, breath: f32, gear: u8, sprint: f32, undo: Vec<Vec<(Target, Piece)>>, repeat: f32, stride: f32, prev: Input, moved: f32, shots: u32, who: u8,
 }
 /// What a friend left in their bunk.
@@ -74,7 +74,7 @@ pub struct Folk { pub who: u8, pub pos: Vec3, pub ashore: bool, pub swims: bool,
 /// A thing done from a menu. A guest's are sent to the host.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn }
+pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn, Lift }
 
 #[derive(Default)]
 pub struct Net {
@@ -278,6 +278,7 @@ impl World {
             Act::Trade => self.trade(n[0]),
             Act::Mark => self.set_mark((a[0], a[1])),
             Act::Turn => self.turn_placed(a[0] != 0),
+            Act::Lift => self.lift(),
         }
     }
     /// Says something to everybody aboard.
@@ -428,6 +429,7 @@ impl World {
             let taps = [e.b(), e.b()];
             let (mx, mz) = (e.u(2.0) - 1.0, e.u(2.0) - 1.0);
             let warp = e.b();
+            let more = e.flags();
             if e.1 { return; }
             m.frame = frame;
             m.heard = clock;
@@ -437,7 +439,8 @@ impl World {
             b.tool = if pick[0] == 3 && b.kit[CUTTER] == 0 { 0 } else { pick[0].min(3) as usize };
             b.arm = match pick[1] as usize { GLAIVES if b.kit[GLAIVE] > 0 => GLAIVES, CASTERS if b.kit[CASTER] > 0 => CASTERS, _ => LANCES };
             b.piece = (pick[2] as usize).min(PIECES.len() - 1);
-            b.turn = pick[3] % 12;
+            b.turn = pick[3] % 24;
+            b.free = more[0];
             b.glaze = pick[4] % GLAZES as u8;
             b.fold = if matches!(pick[5], 2 | 3 | 6) { pick[5] } else { 1 };
             m.input = Input { mx: if mx.abs() < 0.02 { 0.0 } else { mx }, mz: if mz.abs() < 0.02 { 0.0 } else { mz }, jump, action: held, interact: false, sprint };
@@ -498,7 +501,7 @@ impl World {
             if k == 1 { p.u(c, 1.0); } else if k > 1 { p.v(me.6); }
             p.b(ammo);
             let c = chest.unwrap_or((99, 0, 0));
-            for v in [c.0, c.1, c.2] { p.b(v as i8 as u8); }
+            for v in [c.0, c.1, c.2] { p.h(v as i16 as u16); }
             p.b(warp);
         };
         p.b(1 + self.net.mates.len() as u8);
@@ -552,6 +555,7 @@ impl World {
                 p.u(i.mx + 1.0, 2.0);
                 p.u(i.mz + 1.0, 2.0);
                 p.b(self.net.warp);
+                p.flags(&[self.free]);
                 let acts: Vec<Value> = self.net.acts.iter().map(|(s, k, a)| json!([s, k, a[0], a[1], a[2], a[3], a[4]])).collect();
                 json!({ "n": self.net.name, "l": self.net.look, "u": self.net.uid, "t": self.net.token, "p": to64(&p.0), "o": acts, "c": [self.net.said.0, self.net.said.1] }).to_string()
             }
@@ -577,7 +581,7 @@ impl World {
                 let mut room = 700usize;
                 let ev: Vec<Value> = self.net.events.iter().take_while(|e| { let l = e.2.len() + e.3.len() + 20; let ok = room >= l; room = room.saturating_sub(l); ok }).map(|e| json!([e.0, e.1, e.2, e.3])).collect();
                 let fast = self.fast();
-                json!({ "h": 1, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
+                json!({ "h": 2, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
             }
         }
     }
@@ -585,10 +589,10 @@ impl World {
     pub fn hear(&mut self, peer: &str, message: &str) {
         if message.len() > 16384 { return; }
         let Ok(v) = serde_json::from_str::<Value>(message) else { return };
-        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 1 { self.hear_host(&v) }, Role::Solo => {} }
+        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 2 { self.hear_host(&v) } else if v["h"] == 1 && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
     }
 }
-const ACTS: [Act; 15] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn];
+const ACTS: [Act; 16] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift];
 const SPECIES: [Species; 9] = [Species::Crab, Species::Cinderback, Species::Hopper, Species::Stiltback, Species::Mirehorn, Species::Sailback, Species::Glowslug, Species::Sandmaw, Species::Needlejaw];
 
 // ---- a guest --------------------------------------------------------------------
@@ -716,10 +720,12 @@ impl World {
         let mut tiles: BTreeMap<Key, Tile> = s.tiles.into_iter().filter(|(k, _)| k.2 < LAND).take(2000).collect();
         self.edges = s.edges.into_iter().filter(|(k, _)| k.2 < LAND).collect();
         self.glazes = s.glazes.into_iter().collect();
+        self.loose = s.loose.into_iter().filter(|(l, p)| *l < 0 && p.iter().all(|x| x.is_finite())).collect();
         self.camps = s.camps.into_iter().map(|(c, k)| (c, k.sound())).collect();
         self.camp = None;
         if let Some(c) = self.isle.as_ref().and_then(|i| self.camps.remove(&i.cell)) {
-            self.camp = Some(c.ground);
+            self.camp = c.ground;
+            self.loose.extend(c.loose);
             tiles.extend(c.tiles);
             self.edges.extend(c.edges);
             self.glazes.extend(c.glazes);
@@ -764,7 +770,7 @@ impl World {
             let m: [f32; 7] = [1.0, 1.0, 100.0, 100.0, 100.0, 200.0, 1.0].map(|most| e.u(most));
             let (tether, head) = match e.b() { 1 => (Tether::Charging(e.u(1.0)), Vec3::ZERO), 2 => (Tether::Flying, e.v()), 3 => (Tether::Reeling, e.v()), _ => (Tether::Idle, Vec3::ZERO) };
             let ammo = e.b();
-            let c = [e.b() as i8 as i32, e.b() as i8 as i32, e.b() as i8 as i32];
+            let c = [e.h() as i16 as i32, e.h() as i16 as i32, e.h() as i16 as i32];
             let warp = e.b();
             if e.1 { return; }
             if who == self.who {

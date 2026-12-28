@@ -1,6 +1,6 @@
 //! Turns the simulation into instance lists, lights and a colour palette.
 use crate::island::{Act, Biome, Deep, PropKind, Species};
-use crate::mesh::Id;
+use crate::mesh::{Id, ALL};
 use crate::pose::{pose, Hold, Moves, Task};
 use crate::util::*;
 use crate::world::*;
@@ -168,17 +168,24 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     let camp = w.isle.as_ref().map_or(Vec2::ZERO, |i| i.at - w.place);
     let land_y = |l: i32| w.floor_y(l) + DECK_Y - l as f32 * LEVEL_H;
     let place = |m: Mat4, l: i32| if l >= LAND { t3(camp.x, land_y(l), camp.y) * m } else { raft * m };
+    // Off the grid a piece has a place of its own.
+    let stand = |o: &Pose, l: i32| { let m = t3(o[0], o[1], o[2]) * ry(o[3]); if l >= LAND { t3(camp.x, 0.0, camp.y) * m } else { raft * m } };
+    // A loose piece keeps turn 0, which its model matrix undoes.
+    let undo = ry(30f32.to_radians());
     for (k, tile) in &w.tiles {
         let land = k.2 >= LAND;
         let flow = w.flow_at(k.2);
-        let m = place(piece_mat(k.0, k.1, k.2), k.2);
+        let loose = w.loose.get(&k.2);
+        let m = loose.map_or_else(|| place(piece_mat(k.0, k.1, k.2), k.2), |o| stand(o, k.2) * if matches!(tile.item, Item::Rug | Item::Runner) { t3(0.0, 0.004 + 0.0015 * (k.2.rem_euclid(9)) as f32, 0.0) } else { Mat4::IDENTITY } * undo);
+        if loose.is_some() && !studio && k.2 >= LAND && m.w_axis.truncate().distance(me_at) > 150.0 { continue; }
         let s = ((k.0 * 37 + k.1 * 91 + k.2 * 13) as f32 * 0.713).sin() * 0.06;
         let glaze = GLAZE[tile.glaze as usize % GLAZES];
         let look = Look { tint: glaze * (1.0 + s), dmg: (1.0 - tile.hp / tile.full()) * 0.85, ..PLAIN };
         let paint = Look { tint: glaze, ..PLAIN };
         let turn = ry((k.0 * 2 + k.1 * 3).rem_euclid(3) as f32 * std::f32::consts::TAU / 3.0);
-        main.add(Id::Deck, m * turn, look);
-        if !land || w.tiles.contains_key(&(k.0, k.1, k.2 - 1)) { main.add(if k.2 == 0 { Id::Float } else { Id::Struts }, m, Look { tint: Vec3::ONE, ..look }); }
+        if loose.is_none() { main.add(Id::Deck, m * turn, look); }
+        if loose.is_some() {}
+        else if !land || w.tiles.contains_key(&(k.0, k.1, k.2 - 1)) { main.add(if k.2 == 0 { Id::Float } else { Id::Struts }, m, Look { tint: Vec3::ONE, ..look }); }
         else if let Some(i) = &w.isle {
             // On the ground: a stone footing, or posts where it falls away.
             let floor = m.w_axis.y;
@@ -309,13 +316,27 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             }
             Item::Statue => { main.add(Id::Statue, m * rot_mat(tile.rot), paint); lights.push(Light { pos: (m * rot_mat(tile.rot)).transform_point3(vec3(0.42, 2.55, 0.30)), range: 4.5, col: AMBER * 1.8 }); }
             Item::None => {}
+            _ => {
+                let m = m * rot_mat(tile.rot);
+                let ph = k.0 as f32 * 1.7 + k.1 as f32 + k.2 as f32 * 0.37;
+                let sways = matches!(tile.item, Item::Vase | Item::PottedTree | Item::Hedge | Item::Ivy | Item::Parasol);
+                main.add(item_id(tile.item), m, Look { anim: if sways { 1.0 } else { 0.0 }, phase: ph, ..paint });
+                furnish(&mut main, tile.item, m, paint, t, ph, tile.grow, w);
+                let f = flick(ph);
+                let glow = match tile.item {
+                    Item::Candles => Some((vec3(0.0, 0.30, 0.0), 4.5, AMBER * 2.6 * f)), Item::Desk => Some((vec3(0.46, 1.0, -0.1), 3.0, AMBER * 1.2 * f)), Item::WallLamp => Some((vec3(0.0, 0.1, 0.30), 7.0, AMBER * 4.6 * f)),
+                    Item::StoneLamp => Some((vec3(0.0, 0.95, 0.0), 7.0, AMBER * 4.8 * f)), Item::Brazier => Some((vec3(0.0, 1.1, 0.0), 9.0, vec3(1.0, 0.42, 0.14) * 7.5 * f)), Item::Fireplace => Some((vec3(0.0, 0.55, 0.45), 8.0, vec3(1.0, 0.42, 0.14) * 6.0 * f)),
+                    Item::StringLights => Some((vec3(0.0, 1.7, 0.0), 8.0, vec3(1.0, 0.72, 0.42) * 5.0)), Item::FishTank => Some((vec3(0.0, 0.3, 0.2), 2.6, vec3(0.2, 0.8, 0.9) * 0.9)), _ => None,
+                };
+                if let Some((p, range, col)) = glow { lights.push(Light { pos: m.transform_point3(p), range, col }); }
+            }
         }
         if tile.steel { main.add(Id::Armour, m, paint); }
         if tile.canopy { main.add(roof_id(tile.roof), m, paint); }
     }
     for (e, k) in &w.edges {
         let look = Look { tint: GLAZE[w.glazes.get(e).copied().unwrap_or(0) as usize % GLAZES], ..PLAIN };
-        let m = place(edge_fix(w, e, *k), e.2);
+        let m = w.loose.get(&e.2).map_or_else(|| place(edge_fix(w, e, *k), e.2), |o| stand(o, e.2));
         main.add(edge_id(*k), m, look);
         if *k == EdgeKind::Door {
             let a = if w.open.contains(e) { 1.75 } else { 0.0 };
@@ -738,14 +759,14 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 Target::Edge(e) => {
                     let Some(kind) = piece.edge().or_else(|| w.edges.get(&e).copied()) else { continue };
                     let at = |m: Mat4| if e.2 >= LAND { t3(camp.x, g.at.y + DECK_Y - e.2 as f32 * LEVEL_H, camp.y) * m } else { raft * m };
-                    let m = at(edge_fix(w, &e, kind)) * grow;
+                    let m = g.pose.as_ref().or(w.loose.get(&e.2)).map_or_else(|| at(edge_fix(w, &e, kind)), |o| stand(o, e.2)) * grow;
                     ghost.add(edge_id(kind), m, PLAIN);
                     if kind == EdgeKind::Gate { ghost.add(Id::GateLeaf, m * t3(-0.50, 0.03, 0.0), PLAIN); }
                     if kind == EdgeKind::Door { ghost.add(Id::DoorLeaf, m * t3(-0.52, 0.05, 0.0), PLAIN); }
                 }
                 Target::Tile(k) => {
                     let at = |m: Mat4| if k.2 >= LAND { t3(camp.x, g.at.y + DECK_Y - k.2 as f32 * LEVEL_H, camp.y) * m } else { raft * m };
-                    let m = at(piece_mat(k.0, k.1, k.2)) * grow;
+                    let m = g.pose.as_ref().or(w.loose.get(&k.2)).map_or_else(|| at(piece_mat(k.0, k.1, k.2)), |o| stand(o, k.2) * undo) * grow;
                     let (item, roof, rot) = if on_old {
                         let Some(t) = w.tiles.get(&k) else { continue };
                         let bare = t.item == Item::None || piece == Piece::Glaze;
@@ -845,6 +866,7 @@ fn item_id(i: Item) -> Id {
         Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
         Item::Campfire => Id::Campfire, Item::Bed => Id::Bed, Item::Garden => Id::Garden, Item::Chair => Id::Chair, Item::Shelf => Id::Shelf, Item::LampPost => Id::LampPost, Item::FlowerBed => Id::FlowerBed, Item::Fountain => Id::Fountain, Item::Statue => Id::Statue,
         Item::None | Item::Heart => Id::Deck,
+        _ => ALL[Id::Stool as usize + i as usize - Item::Stool as usize],
     }
 }
 fn roof_id(r: u8) -> Id { [Id::Canopy, Id::Dome, Id::Roof, Id::Thatch, Id::Steeple][r as usize % 5] }
@@ -863,6 +885,41 @@ fn extras(b: &mut Batch, i: Item, m: Mat4) {
         Item::Helm => b.add(Id::Wheel, m * t3(0.0, 1.00, 0.14) * Mat4::from_rotation_x(-0.42) * Mat4::from_scale(Vec3::splat(0.80)), PLAIN),
         Item::Sail => { b.add(Id::Yard, m * t3(0.0, 5.7, 0.0), PLAIN); b.add(Id::Cloth, m * t3(0.0, 5.7, 0.0), PLAIN); }
         Item::Engine => b.add(Id::Flywheel, m * t3(0.47, 0.62, 0.0), PLAIN),
+        _ => {}
+    }
+    furnish(b, i, m, PLAIN, 1.0, 0.0, 0.0, None);
+}
+/// What moves in furnishings: flames, fish, hands of clocks. Without a world, as they look in the menu.
+fn furnish<'a>(b: &mut Batch, i: Item, m: Mat4, paint: Look, t: f32, ph: f32, grow: f32, w: impl Into<Option<&'a World>>) {
+    let w = w.into();
+    let mut fire = |at: Vec3, wide: f32, tall: f32, n: usize| for k in 0..n {
+        let s = (t * (1.3 + 0.13 * k as f32) + k as f32 * 0.37 + ph).fract();
+        let a = k as f32 * 2.4 + t * 0.6;
+        b.add(Id::Flame, m * Mat4::from_translation(at + vec3(a.cos() * wide * (1.0 - s), tall * s, a.sin() * wide * 0.7 * (1.0 - s))) * ry(a) * Mat4::from_scale(vec3(1.0 - 0.8 * s, 1.0 - 0.35 * s, 1.0 - 0.8 * s) * 0.95), Look { emi: 2.6 - 1.6 * s, ..PLAIN });
+    };
+    match i {
+        Item::Fireplace => fire(vec3(0.0, 0.24, 0.0), 0.20, 0.30, 7),
+        Item::Brazier => fire(vec3(0.0, 0.66, 0.0), 0.12, 0.34, 6),
+        Item::Globe => b.add(Id::GlobeBall, m * t3(0.0, 0.245, 0.0) * Mat4::from_rotation_z(-0.35) * ry(t * 0.12 + ph), paint),
+        Item::MusicBox => b.add(Id::MusicTop, m * t3(0.0, 0.110, 0.0) * ry(if grow > 0.0 { t * 2.6 } else { ph }), paint),
+        Item::WindChime => { let wind = 0.05 + 0.10 * w.map_or(0.0, |w| w.storm); b.add(Id::ChimeTubes, m * t3(0.30, 1.90, 0.0) * Mat4::from_rotation_x((t * 1.7 + ph).sin() * wind) * Mat4::from_rotation_z((t * 1.3 + ph * 2.0).sin() * wind) * ry((t * 0.4 + ph).sin() * 0.5), paint); }
+        Item::Bell => b.add(Id::BellBody, m * t3(0.0, 1.68, 0.0) * Mat4::from_rotation_x((t * 5.2).sin() * 0.62 * grow * grow + 0.012 * (t * 0.9 + ph).sin()), paint),
+        Item::FlagPole => {
+            // Flies down the wind, wherever its pole faces.
+            let a = m.x_axis.z.atan2(m.x_axis.x);
+            b.add(Id::Flag, m * t3(0.0, 3.74, 0.0) * ry(a - WIND.y.atan2(WIND.x) + 0.10 * (t * 0.7 + ph).sin()), Look { anim: 1.0, phase: ph, ..paint });
+        }
+        Item::Clock => {
+            let h = w.map_or(0.42, |w| w.day_t()) * 24.0;
+            for (a, s, z) in [(h / 12.0, vec3(1.5, 0.80, 1.0), 0.040), (h.fract(), vec3(1.0, 1.20, 1.0), 0.046)] { b.add(Id::ClockHand, m * t3(0.0, 0.0, z) * Mat4::from_rotation_z(-a * std::f32::consts::TAU) * Mat4::from_scale(s), PLAIN); }
+        }
+        Item::FishTank => for k in 0..3 {
+            let f = k as f32;
+            let a = t * (0.5 + 0.12 * f) * if k == 1 { -1.0 } else { 1.0 } + f * 2.1 + ph;
+            let p = vec3(a.cos() * (0.21 - 0.03 * f), 0.16 + 0.07 * f + 0.02 * (t * 0.9 + f).sin(), a.sin() * 0.075);
+            let v = vec2(-a.sin() * 0.21, a.cos() * 0.075) * if k == 1 { -1.0 } else { 1.0 };
+            b.add(Id::Fish, m * Mat4::from_translation(p) * ry((-v.x).atan2(-v.y)) * Mat4::from_scale(Vec3::splat(0.22)), Look { anim: 4.0, phase: f * 2.0, tint: [vec3(1.5, 0.7, 0.4), vec3(1.3, 1.1, 0.5), vec3(0.7, 1.1, 1.4)][k], ..PLAIN });
+        },
         _ => {}
     }
 }

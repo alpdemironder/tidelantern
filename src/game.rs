@@ -128,6 +128,14 @@ impl Game {
         pub fn set_piece(&mut self, p: usize) { self.w.piece = p.min(PIECES.len() - 1); self.w.turn = 0; }
         /// Turns the piece in hand, or what stands where the player looks if there is something.
         pub fn rotate(&mut self, back: bool) { if self.w.turnable().is_some() { self.w.act(Act::Turn, [back as i32, 0, 0, 0, 0]); } else { self.w.turn_piece(back); } }
+        /// Pieces go where the player points, not on the grid.
+        pub fn set_free(&mut self, on: bool) { self.w.set_free(on); }
+        /// Takes up what is in view, to set it down elsewhere. A guest's own hand takes it at once.
+        pub fn lift(&mut self) {
+            let seen = if self.w.net.role == Role::Guest { self.w.in_view().filter(|s| s.1 != Piece::Deck) } else { None };
+            self.w.act(Act::Lift, [0; 5]);
+            if let Some(s) = seen { self.w.hold(s); }
+        }
         pub fn undo(&mut self) { self.w.act(Act::Undo, [0; 5]); }
         pub fn pick(&mut self) { self.w.pick(); }
         pub fn anchor(&mut self) { self.w.act(Act::Anchor, [0; 5]); }
@@ -157,7 +165,7 @@ impl Game {
             let mut w = World::new(crate::util::Rng(self.w.clock.to_bits() ^ 0x5bd1 | 1).next());
             if !w.load(s) { return false; }
             self.home = None;
-            (w.tool, w.piece, w.glaze, w.fold) = (self.w.tool, self.w.piece, self.w.glaze, self.w.fold);
+            (w.tool, w.piece, w.glaze, w.fold, w.free) = (self.w.tool, self.w.piece, self.w.glaze, self.w.fold, self.w.free);
             self.w = w;
             self.acc = 0.0;
             self.input = Input::default();
@@ -173,8 +181,11 @@ impl Game {
             let mut s = scene::build(&self.w, scene::Cam::Orbit(vec3(0.0, -0.3, 13.0)), &self.me, &[], 1.0);
             s.ghost = scene::piece_batch(p, glam::Mat4::from_translation(at));
             s.pal.sun_dir = vec3(-0.35, 0.75, 0.62).normalize();
-            let dir = if p.edge().is_some() { vec3(0.50, 0.30, 1.0) } else { vec3(0.62, 0.62, 1.0) }.normalize();
-            let (rise, wide) = if p == Piece::Sail { (2.4, 6.4) } else { (1.2, 3.4) };
+            let size = p.item().map(|i| i.bulk());
+            let hung = p.item().is_some_and(|i| i.hung());
+            let dir = if hung { vec3(0.42, 0.22, 1.0) } else if p.edge().is_some() { vec3(0.50, 0.30, 1.0) } else { vec3(0.62, 0.62, 1.0) }.normalize();
+            // Close enough to fill the picture, whatever its size.
+            let (rise, wide) = if p == Piece::Sail { (2.4, 6.4) } else if p as usize >= Piece::Stool as usize { let b = size.unwrap(); (if hung { 0.0 } else { b.tall * 0.5 }, (b.tall.max((b.r + b.long) * 2.0) * 1.7).clamp(0.6, 7.5)) } else { (1.2, 3.4) };
             let mid = at + vec3(0.0, rise, 0.0);
             self.r.as_mut().and_then(|r| r.icon(&self.w, &s, mid + dir * 20.0, mid, wide, n).ok()).unwrap_or_default()
         }
@@ -259,7 +270,7 @@ impl Game {
                 "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
                 "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt(), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()

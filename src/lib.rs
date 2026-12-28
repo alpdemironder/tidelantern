@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 pub mod chart;
 pub mod craft;
+pub mod decor;
 pub mod game;
 pub mod homes;
 pub mod human;
