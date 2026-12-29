@@ -14,11 +14,20 @@ A first-person ocean survival game in Rust, drawn with WebGL2. The simulation, m
 - Seven kinds of common island: woodland coast, dunes, old ruins, mangrove marsh, volcano, snowy pine forest and red rock coast. Animals: nine kinds, from shore crabs and marsh grazers to the horned mirehorn, the sailback, the buried sandmaw and the needlejaw that hunts divers. Each walks, feeds, strikes and falls in its own way. Hunters draw back before they strike, and sailbacks circle while one of them comes in.
 - Five kinds of sea bed: kelp forest, glow garden, ship graveyard, black chimneys and sunken court, and the Blue Hole, a shaft 30 m deep that needs a deep collar. Air vents and old diving bells refill the air bar. Vaults open to the cutter.
 - Three kinds of great island, four times the area of the others, with level ground for a camp: the High Meadow, the Red Mesa and the Long Crescent. One is on the chart from the start.
-- Pack and crates (I): 16 to 32 slots, 26 kinds of thing. Building and making use what is in the crates of the raft or the camp you stand in.
-- Making (J, or use a workbench, kiln or galley): 32 recipes for materials, tools, weapons, gear and food.
+- Two mainlands, a green one and a desert one, each about four times a great island, with hills, lakes and waterways.
+- Digging: the pick and the drill cut into any island. Seven kinds of ore lie in veins; kegs blast rock; props, rails, a shaft lift, a drill rig and a smelter make a mine of it. Some islands hold old mines.
+- Old buildings: ten kinds, with chests and books. Their 36 pages fill six chapters of the journal (L), and a finished chapter teaches something.
+- Gates: wake old ones with a pearl, or build your own. Travelling takes the raft and everybody along.
+- Bases: a base stone turns a camp into a base with five levels. One of them is the main base.
+- Boats: a slipway builds a skiff, a sail cutter, an ember launch and a diving pod. Friends can sit in the same boat. Boats left near the raft are tied to it.
+- Other ships: hulls adrift, pilgrims who trade, and wreckers who come at night. Rare on purpose.
+- Pack and crates (I): 16 to 32 slots. Building and making use what is in the crates of the raft or the camp you stand in.
+- Making (J, or use a workbench, kiln or galley): 39 recipes for materials, tools, weapons, gear and food.
 - Weapons (2, again to change): lance with a wound-up lunge, glaive that sweeps, caster with three kinds of dart. Tools and weapons have better versions.
 - Machines run on windmills: condenser, hothouse, dredge, arc lamp.
-- Building: 60 entries in nine groups. R turns the piece in hand, or the one in view if it already stands, in twelve steps; Shift+R turns it back. Walls and ramps go round the six sides of a hex. Hold to keep building, T mirrors 2, 3 or 6 ways, C picks a colour, V copies the piece in view, Z undoes.
+- Building: 118 entries, nine of them whole buildings. Furniture stands anywhere, at any angle, on tables and walls too, and can be moved later.
+- Options: sound, look speed, field of view, text size, left-handed touch, and the rules of a world (danger, day length, hunger, free building).
+- Keys while building: R turns the piece in hand, or the one in view if it already stands, in twelve steps; Shift+R turns it back. Walls and ramps go round the six sides of a hex. Hold to keep building, T mirrors 2, 3 or 6 ways, C picks a colour, V copies the piece in view, Z undoes.
 - Camps: any piece except the sailing gear can be built on land. Decks dig into a slope or stand on posts. Crates, stations and power in a camp work on their own, crops keep growing while you are away, and firelight keeps animals off.
 - G anchors, X shows your character, H opens the help page.
 
@@ -44,6 +53,11 @@ Rules and renderer are the same Rust code, compiled for the phone's processor an
 | --- | --- |
 | `src/world.rs` | Rules: raft, building, tether, veilrays, swimming, weather, survival, goals, saving |
 | `src/camp.rs` | Building on land: the camp's own grid, digging, turning pieces, keeping camps while away |
+| `src/loose.rs`, `src/decor.rs` | Pieces placed freely, and models of the furnishings |
+| `src/dig.rs`, `src/mine.rs`, `src/miner.rs` | Diggable ground and ore, old mines, mining gear |
+| `src/plans.rs`, `src/ruins.rs`, `src/lore.rs` | Old buildings: plans, models, and the pages in them |
+| `src/gates.rs`, `src/roadworks.rs`, `src/plots.rs` | Gates and bases, their models, and whole buildings |
+| `src/boats.rs`, `src/ships.rs` | Boats to steer and ships that pass, and their models |
 | `src/coop.rs` | Friends aboard: what the owner of the raft and each guest tell each other |
 | `src/lan.rs` | The same messages over Wi-Fi, for the app |
 | `src/shaders/beasts.glsl` | Joints and movement of every animal |
