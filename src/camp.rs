@@ -7,7 +7,7 @@ pub const LAND: i32 = 50;
 /// Floors above the lowest one.
 const STOREYS: i32 = 10;
 /// The first deck lies this many floors up, so that others can go lower.
-const FIRST: i32 = 3;
+pub(super) const FIRST: i32 = 3;
 /// How far steps reach out from their edge, and how fast they fall.
 pub const STEPS: f32 = 2.4;
 pub const STEEP: f32 = 0.9;
@@ -121,23 +121,27 @@ impl World {
     pub(super) fn ground_check(&self, k: Key, piece: Piece) -> Option<&'static str> {
         if self.tiles.contains_key(&(k.0, k.1, k.2 - 1)) { return None; }
         if piece == Piece::Loft { return Some("Needs deck below"); }
-        let Some(i) = &self.isle else { return Some("Needs an island") };
+        Some(self.bed_check(self.ground_for(k.0, k.1), k, false))
+    }
+    /// Why a deck cannot stand on the ground of a given grid. A whole building clears trees and stones out of its way.
+    pub(super) fn bed_check(&self, g: Ground, k: Key, clears: bool) -> &'static str {
+        let Some(i) = &self.isle else { return "Needs an island" };
         let c = center(k.0, k.1);
         let (lo, hi) = i.bed(c);
-        let floor = self.ground_for(k.0, k.1).y0 + (k.2 - LAND) as f32 * LEVEL_H;
+        let floor = g.y0 + (k.2 - LAND) as f32 * LEVEL_H;
         let raft = self.tiles.keys().any(|t| t.2 == 0 && self.spot(t.0, t.1, 0).distance(i.out(c)) < 2.0 * R);
-        Some(if (LAND..=top_of(LAND)).any(|l| l != k.2 && (l - k.2).abs() < 2 && self.tiles.contains_key(&(k.0, k.1, l))) { "Something is already here" }
+        if (LAND..=top_of(LAND)).any(|l| l != k.2 && (l - k.2).abs() < 2 && self.tiles.contains_key(&(k.0, k.1, l))) { "Something is already here" }
             else if hi < -3.5 { "Too deep here" }
             else if hi > floor + DUG { "The ground is too steep here" }
             else if floor - lo > POSTS { "Too far above the ground" }
             else if floor < 0.4 { "Too close to the water" }
             else if raft { "Too close to the raft" }
             else if i.house_at(c).is_some() || i.houses.iter().any(|h| h.at.xz().distance(c) < h.reach + 1.2) { "An old house stands here" }
-            else if i.cluttered(c) { "Clear this spot first" }
-            else { "" })
+            else if if clears { i.props.iter().any(|p| (p.id == 0 || matches!(p.kind, PropKind::TideGate | PropKind::Tower | PropKind::Chest)) && p.hp > 0 && p.pos.xz().distance(c) < 1.8 + if p.kind == PropKind::TideGate { 2.4 } else { p.kind.radius() }) } else { i.cluttered(c) } { "Clear this spot first" }
+            else { "" }
     }
     /// Where the player looks on land: the place on the camp's grid, and the deck there, if it is one.
-    fn land_aim(&self) -> Option<(Vec2, Option<Key>)> {
+    pub(super) fn land_aim(&self) -> Option<(Vec2, Option<Key>)> {
         let (e, d) = (self.eye(), self.look());
         let flat = d.xz().length();
         let mut was = e.y;
@@ -231,7 +235,7 @@ impl World {
     pub fn turn_piece(&mut self, back: bool) {
         if self.freely() { let by = self.notch.clamp(1, 18); self.turn = (self.turn + if back { 72 - by } else { by }) % 72; return; }
         let p = PIECES[self.piece].0;
-        let by = if p.edge().is_some() || p == Piece::Ramp { 2 } else { 1 };
+        let by = if p.edge().is_some() || p == Piece::Ramp || p.plan().is_some() { 2 } else { 1 };
         self.turn = (self.turn + if back { 12 - by } else { by }) % 12;
     }
 

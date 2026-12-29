@@ -1,5 +1,5 @@
 //! Where everything lies. The sea is endless: each cell of a wide grid holds at most one place, worked out from the world's seed.
-use crate::island::{Biome, BIG, BIOMES, RELICS};
+use crate::island::{Biome, BIG, BIOMES, RELICS, VAST};
 use glam::*;
 
 /// Metres between neighbouring cells of the chart.
@@ -14,6 +14,8 @@ impl Site {
     /// Half its width beyond that of a plain island: great islands are seen from further off.
     pub fn wide(&self) -> f32 { match self.what { Place::Isle(b) => b.half() - 60.0, Place::Gyre => 0.0 } }
     pub fn big(&self) -> bool { self.wide() > 0.0 }
+    /// An old gate of the toll road was raised here.
+    pub fn gated(&self) -> bool { let Place::Isle(b) = self.what else { return false }; self.cell == (0, 0) || b.big() || b == Biome::Moorage || BIOMES.contains(&b) && unit(self.seed, self.cell, 11) < 0.34 }
     pub fn kind(&self) -> String { match self.what { Place::Isle(b) => format!("{b:?}"), Place::Gyre => "Gyre".into() } }
 }
 fn mix(seed: u32, c: Cell, n: u32) -> u32 {
@@ -35,6 +37,11 @@ pub fn landmarks(seed: u32) -> Vec<(Cell, Biome)> {
     out.push((ring(4.2, 1.0), Biome::Highmeadow));
     out
 }
+/// Whether a mainland fills this cell. Of two that would lie side by side only one is there.
+fn broad(seed: u32, c: Cell) -> bool {
+    let want = |c: Cell| c.0.abs().max(c.1.abs()) > 1 && { let r = unit(seed, c, 3); (0.66..0.71).contains(&r) || r >= 0.95 };
+    want(c) && (-1..=1).all(|x| (-1..=1).all(|y| { let o = (c.0 + x, c.1 + y); (x, y) == (0, 0) || !want(o) || (mix(seed, c, 8), c) < (mix(seed, o, 8), o) }))
+}
 pub fn site(seed: u32, c: Cell) -> Option<Site> {
     let u = |n| unit(seed, c, n);
     let put = |what, at| Some(Site { cell: c, at, what, seed: mix(seed, c, 7) });
@@ -48,12 +55,16 @@ pub fn site(seed: u32, c: Cell) -> Option<Site> {
     match roll {
         r if !near && r < 0.24 => put(Place::Isle(BIG[(mix(seed, c, 5) % 3) as usize]), at),
         r if near || r < 0.66 => put(plain, at),
+        // Mainlands rose where there was open sea or a whirlpool, so nothing anybody built has moved.
+        _ if broad(seed, c) => put(Place::Isle(VAST[(mix(seed, c, 6) % 2) as usize]), at),
         r if r < 0.76 => put(Place::Gyre, at),
         r if r < 0.83 => put(Place::Isle(Biome::Moorage), at),
         r if r < 0.95 => put(Place::Isle(Biome::Bluehole), at),
         _ => None,
     }
 }
+/// The mainland nearest to where the raft first drifted.
+pub fn mainland(seed: u32) -> Option<Cell> { around(seed, Vec2::ZERO, 5).into_iter().find(|s| matches!(s.what, Place::Isle(b) if b.vast())).map(|s| s.cell) }
 pub fn cell_of(p: Vec2) -> Cell { let q = (p / CELL).round(); (q.x as i32, q.y as i32) }
 /// Every place within `far` cells, nearest first.
 pub fn around(seed: u32, p: Vec2, far: i32) -> Vec<Site> {
@@ -66,6 +77,19 @@ pub fn around(seed: u32, p: Vec2, far: i32) -> Vec<Site> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mainlands_keep_apart() {
+        let (mut n, mut far) = (0, 0.0f32);
+        for seed in 1..300u32 {
+            let c = mainland(seed).expect("every world has one");
+            far = far.max(site(seed, c).unwrap().at.length());
+            for s in around(seed, Vec2::ZERO, 6).into_iter().filter(|s| matches!(s.what, Place::Isle(b) if b.vast())) {
+                n += 1;
+                for o in around(seed, s.at, 1).iter().filter(|o| o.cell != s.cell) { assert!(o.at.distance(s.at) - 178.0 - if o.big() { 105.0 } else { 40.0 } > 40.0, "seed {seed}: {s:?} {o:?}"); }
+            }
+        }
+        println!("ok: {:.1} mainlands within six cells, the nearest never beyond {far:.0} m", n as f32 / 299.0);
+    }
     #[test]
     fn every_world_has_all_places_well_apart() {
         for seed in 1..400u32 {

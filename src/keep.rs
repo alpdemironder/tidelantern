@@ -77,6 +77,7 @@ impl World {
         let (f, w, v, say) = match t as usize {
             16 => (22.0, 0.0, 0.0, "eat"), 17 => (0.0, 32.0, 0.0, "drink"), 18 => (12.0, 0.0, -8.0, "eat"), 19 => (45.0, 0.0, 4.0, "eat"), 20 => (60.0, 30.0, 12.0, "eat"), 21 => (0.0, 0.0, 45.0, "eat"),
             32 => { if self.set_keg() { self.bag(side).unwrap().0[i].1 -= 1; } return; }
+            33 => { if self.blow_shell() { self.bag(side).unwrap().0[i].1 -= 1; } return; }
             22..=24 => { self.ammo = t - 22; self.event("feed", format!("Loaded {}s", ABOUT[t as usize].0)); return; }
             _ => return,
         };

@@ -2,7 +2,7 @@
 use crate::island::{Act, Biome, Deep, PropKind, Species};
 use crate::mesh::{Id, ALL};
 use crate::pose::{pose, Hold, Moves, Task};
-use crate::util::*;
+use crate::{roadworks, util::*};
 use crate::world::*;
 use glam::*;
 
@@ -59,6 +59,8 @@ pub struct Scene {
     pub held: Batch,
     pub ghost: Batch,
     pub ghost_ok: bool,
+    /// Sheets of light, added to what is behind them.
+    pub films: Batch,
     pub lights: Vec<Light>,
     pub cam: Vec3,
     pub view: Mat4,
@@ -136,7 +138,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             Biome::Sporefen => (vec3(0.92, 1.0, 0.92), vec3(0.88, 0.97, 0.90), vec3(0.88, 0.92, 0.84), 0.95),
             Biome::Emberfell => (vec3(1.05, 0.88, 0.80), vec3(0.92, 0.78, 0.70), vec3(0.92, 0.84, 0.76), 0.90),
             Biome::Frostmere => (vec3(1.25, 1.08, 1.02), vec3(1.05, 1.02, 1.06), vec3(0.86, 0.92, 1.00), 0.86),
-            Biome::Redmesa => (vec3(1.08, 0.96, 0.88), vec3(1.10, 0.95, 0.84), vec3(1.08, 0.98, 0.88), 1.02),
+            Biome::Redmesa | Biome::Sunlands => (vec3(1.08, 0.96, 0.88), vec3(1.10, 0.95, 0.84), vec3(1.08, 0.98, 0.88), 1.02),
             Biome::Crescent => (vec3(0.94, 1.04, 1.04), vec3(0.96, 1.05, 1.02), vec3(1.02, 1.0, 0.94), 1.05),
             Biome::Saltcrown => (vec3(1.05, 1.0, 0.98), vec3(1.06, 0.97, 0.92), vec3(1.04, 0.97, 0.92), 1.0),
             _ => (Vec3::ONE, Vec3::ONE, Vec3::ONE, 1.0),
@@ -152,6 +154,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             lift: Vec3::ZERO, gamma: Vec3::ONE, gain: vec3(1.02, 1.0, 0.97), sat: 1.02, expo: 0.74 };
     }
     let pal = pal;
+    let mut films = Batch::new(me_at.xz());
     let (mut main, mut held, mut ghost) = (Batch::new(me_at.xz()), Batch::new(me_at.xz()), Batch::new(me_at.xz()));
     let mut lights = vec![];
     let sea = 1.0 + w.storm * 0.9;
@@ -332,6 +335,18 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.5, 0.75)), range: 6.0, col: vec3(1.0, 0.42, 0.14) * 5.0 * hot * f });
             }
             Item::None => {}
+            Item::TideGate => {
+                let m = m * rot_mat(tile.rot);
+                main.add(Id::GateNew, m, Look { emi: if tile.grow >= 1.0 { 1.0 } else { 0.0 }, ..paint });
+                if tile.grow >= 1.0 { shine(&mut main, &mut films, &mut lights, m, roadworks::NEW_MID, 0.85, w, t); }
+            }
+            Item::BaseStone => {
+                let level = if k.2 >= LAND { w.base().map_or(1, |b| b.2.level as usize) } else { 0 };
+                let (m, f) = (m * rot_mat(tile.rot), flick(k.2 as f32));
+                main.add(Id::BaseStone, m, Look { emi: f, ..paint });
+                for n in 0..level.min(5) { let y = roadworks::band(n); let r = (0.36 - 0.10 * y) / 0.332; main.add(Id::BaseBand, m * t3(0.0, y, 0.0) * Mat4::from_scale(vec3(r, 1.0, r)), Look { emi: 0.75 + 0.25 * (t * 1.3 - n as f32 * 0.8).sin(), ..PLAIN }); }
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 1.45, 0.0)), range: 7.0 + level as f32, col: AMBER * (3.0 + level as f32 * 1.1) * f });
+            }
             _ => {
                 let m = m * rot_mat(tile.rot);
                 let ph = k.0 as f32 * 1.7 + k.1 as f32 + k.2 as f32 * 0.37;
@@ -371,15 +386,17 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                 PropKind::Lampweed => Id::Lampweed, PropKind::AirVent => Id::AirVent, PropKind::Clam => Id::Clam, PropKind::Kelp => Id::KelpTree, PropKind::Wreck => if p.pos.y > -4.0 { Id::Hulk } else { Id::Wreck },
                 PropKind::Beacon => Id::Beacon, PropKind::Tower => Id::Tower, PropKind::Rib => Id::Rib, PropKind::Skull => Id::Skull, PropKind::Berg => Id::Berg, PropKind::Trader => Id::Trader, PropKind::Jetty => Id::Jetty, PropKind::Needle => Id::Needle,
                 PropKind::Smoker => Id::Smoker, PropKind::Sponge => Id::Sponge, PropKind::SeaFan => Id::SeaFan, PropKind::Anemone => Id::Anemone, PropKind::Vault => Id::Vault, PropKind::Bell => Id::DiveBell,
-                PropKind::PitProp => Id::PitProp, PropKind::Track => Id::Track, PropKind::Cart => Id::Cart, PropKind::MineLamp => Id::MineLamp, PropKind::Lectern => Id::Lectern, PropKind::Coffer => Id::Coffer,
+                PropKind::PitProp => Id::PitProp, PropKind::Track => Id::Track, PropKind::Cart => Id::Cart, PropKind::MineLamp => Id::MineLamp, PropKind::Lectern => Id::Lectern, PropKind::Coffer => Id::Coffer, PropKind::TideGate => Id::GateOld,
             };
             let lift = if p.kind == PropKind::Chest { 0.18 } else { 0.0 };
             let size = p.scale * match p.kind { PropKind::Tiles => 1.9, PropKind::Bloom => 1.3, _ => 1.0 } * (1.0 - 0.10 * (p.shake * 18.0).sin().abs() * p.shake);
             let m = Mat4::from_translation(o + p.pos + Vec3::Y * lift) * ry(p.rot) * Mat4::from_scale(Vec3::splat(size));
-            let (emi, anim) = match p.kind { PropKind::BellTree => (1.0, 1.0), PropKind::Puffcap | PropKind::Lampweed | PropKind::FanTree | PropKind::RimeTree => (1.0, 1.0), PropKind::Kelp => (0.5, 1.0), PropKind::Smoker | PropKind::Sponge | PropKind::SeaFan => (1.0, 1.0), PropKind::Anemone => (0.8 + pal.night, 1.0), PropKind::Reeds | PropKind::Coral => (0.6 + pal.night, 1.0), PropKind::GlassNode => (0.5 + pal.night * 1.4, 0.0), PropKind::Beacon => (if w.lit.contains(&isle.cell) { 3.0 } else { 0.12 }, 0.0), PropKind::Needle => (if w.crowned { 3.4 } else { 0.25 + 0.2 * (t * 1.3).sin() }, 0.0), _ => (0.9, 0.0) };
+            let (emi, anim) = match p.kind { PropKind::TideGate => (if w.woken.contains(&isle.cell) { 1.0 } else { 0.0 }, 0.0), PropKind::BellTree => (1.0, 1.0), PropKind::Puffcap | PropKind::Lampweed | PropKind::FanTree | PropKind::RimeTree => (1.0, 1.0), PropKind::Kelp => (0.5, 1.0), PropKind::Smoker | PropKind::Sponge | PropKind::SeaFan => (1.0, 1.0), PropKind::Anemone => (0.8 + pal.night, 1.0), PropKind::Reeds | PropKind::Coral => (0.6 + pal.night, 1.0), PropKind::GlassNode => (0.5 + pal.night * 1.4, 0.0), PropKind::Beacon => (if w.lit.contains(&isle.cell) { 3.0 } else { 0.12 }, 0.0), PropKind::Needle => (if w.crowned { 3.4 } else { 0.25 + 0.2 * (t * 1.3).sin() }, 0.0), _ => (0.9, 0.0) };
             // Under water nothing is seen past the haze.
             let far = (o + p.pos).xz().distance(me_at.xz());
             if p.pos.y < -2.5 && far > 42.0 { continue; }
+            // Across a mainland small things are lost to sight.
+            if far > 130.0 && isle.biome.vast() && (p.kind.rise() * p.scale < 3.0 && !matches!(p.kind, PropKind::Stone | PropKind::TideGate) || far > 260.0) { continue; }
             // Nor what is down a mine, from far off.
             if far > 34.0 && matches!(p.kind, PropKind::Lectern | PropKind::Coffer) { continue; }
             if far > 24.0 && matches!(p.kind, PropKind::PitProp | PropKind::Track | PropKind::Cart | PropKind::MineLamp | PropKind::Chest | PropKind::Lectern) && p.pos.y < isle.land(p.pos.xz()) - 1.5 { continue; }
@@ -417,6 +434,10 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
                     let a = k as f32 * 2.4 + t * 1.3;
                     main.add(Id::Bubble, Mat4::from_translation(o + p.pos + vec3(a.cos() * (0.08 + 0.3 * f), y, a.sin() * (0.08 + 0.3 * f))) * Mat4::from_scale(Vec3::splat(0.05 + 0.09 * f + 0.03 * (k % 3) as f32)), PLAIN);
                 }
+            }
+            if p.kind == PropKind::TideGate && w.woken.contains(&isle.cell) {
+                let m = Mat4::from_translation(o + p.pos) * ry(p.rot);
+                shine(&mut main, &mut films, &mut lights, m, roadworks::OLD_MID, 1.98, w, t);
             }
             if let Some((y, range, col)) = glow { lights.push(Light { pos: o + p.pos + Vec3::Y * y, range, col }); }
         }
@@ -507,7 +528,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         // Glowmoths over the greener islands.
         // How much further out everything goes round a great island.
         let wide = isle.half - 60.0;
-        let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Highmeadow => 40, Biome::Crescent => 30, Biome::Observatory | Biome::Stair => 10, _ => 0 };
+        let moths = match isle.biome { Biome::Sporefen => 36, Biome::Bellgrove | Biome::Saltcrown | Biome::Moorage => 18, Biome::Ring => 26, Biome::Highmeadow => 40, Biome::Heartland => 60, Biome::Crescent => 30, Biome::Observatory | Biome::Stair => 10, _ => 0 };
         for k in 0..moths {
             let f = k as f32;
             let a = f * 2.4 + t * 0.05;
@@ -667,7 +688,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     } else if let Some(o) = orbit {
         let dir = yaw_pitch_dir(o.x, o.y);
         let q = Quat::from_rotation_y(o.x) * Quat::from_rotation_x(o.y);
-        let mut c = vec3(0.0, 2.2, 0.0) - dir * o.z;
+        // The menu keeps its left side free: the raft stands to the right of it.
+        let mut c = vec3(0.0, 2.2, 0.0) - dir * o.z - q * Vec3::X * (w.aside * o.z * 0.425f32.tan() * aspect);
         c.y = c.y.max(0.6);
         (0.85, c, q)
     } else {
@@ -891,7 +913,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     lights.sort_by(|x, y| (x.pos.distance(cam) - x.range).total_cmp(&(y.pos.distance(cam) - y.range)));
     lights.truncate(8);
         let cover = w.below() || w.indoors() || !w.swimming && { let l = w.level(); let (q, r) = hex_at(w.on_grid(w.pos.xz(), l)); w.tiles.contains_key(&(q, r, l + 1)) || w.tiles.get(&(q, r, l)).is_some_and(|t| t.canopy) };
-    Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, lights, cam, view, fov, pal, beam, raft }
+    Scene { humans, tags, focus, mood, under, outside: orbit.is_some(), cover, main, held, ghost, ghost_ok, films, lights, cam, view, fov, pal, beam, raft }
 }
 /// What the player's hands are busy with.
 /// The model of what is held, and its tint.
@@ -937,6 +959,14 @@ fn tier(t: u8) -> Vec3 { [Vec3::ONE, vec3(0.80, 1.12, 1.25), vec3(1.15, 0.85, 1.
 /// The models that make up a build piece, for its picture in the menu.
 pub fn piece_batch(p: Piece, m: Mat4) -> Batch {
     let mut b = Batch::new(m.w_axis.truncate().xz());
+    if let Some(plan) = p.plan() {
+        for p in plan {
+            let t = m * piece_mat(p.q, p.r, p.l);
+            if p.piece.edge().is_some() { let e = edge_key(p.q, p.r, p.l, p.turn as usize); for (n, v) in piece_batch(p.piece, m * edge_mat(&e)).0.into_iter().enumerate() { b.0[n].extend(v); } }
+            else { for (n, v) in piece_batch(p.piece, t * rot_mat(rot_from(p.turn))).0.into_iter().enumerate() { b.0[n].extend(v); } }
+        }
+        return b;
+    }
     if let Some(k) = p.edge() {
         b.add(edge_id(k), m, PLAIN);
         if k == EdgeKind::Gate { b.add(Id::GateLeaf, m * t3(-0.50, 0.03, 0.0), PLAIN); }
@@ -954,8 +984,20 @@ fn edge_id(k: EdgeKind) -> Id {
         EdgeKind::Steps => Id::Steps, EdgeKind::StoneWall => Id::StoneWall, EdgeKind::Picket => Id::Picket, EdgeKind::Gate => Id::GateFrame,
     }
 }
+/// All that glows in a ring that is awake. It swells while the road is open.
+fn shine(main: &mut Batch, films: &mut Batch, lights: &mut Vec<Light>, m: Mat4, mid: f32, r: f32, w: &World, t: f32) {
+    let open = w.road.as_ref().map_or(0.0, |r| 1.0 - (r.left / CALL).clamp(0.0, 1.0));
+    let k = 0.55 + 0.08 * (t * 1.7).sin() + 2.6 * open * open;
+    let c = m * t3(0.0, mid, 0.0);
+    let big = r / 1.98;
+    for (n, (size, pace)) in [(0.985, 0.5 + 5.0 * open), (0.93, -0.8 - 7.0 * open)].into_iter().enumerate() { main.add(Id::GateArcs, c * t3(0.0, 0.0, [0.05, -0.05][n] * big) * Mat4::from_rotation_z(t * pace) * Mat4::from_scale(vec3(r * size, r * size, r)), Look { emi: 0.8 + k * 0.5, ..PLAIN }); }
+    films.add(Id::GateFilm, c * Mat4::from_scale(vec3(r, r, 1.0)), Look { emi: k, ..PLAIN });
+    main.add(Id::GatePearl, m * t3(0.0, mid + if big > 0.9 { 2.90 } else { 1.23 }, 0.0) * Mat4::from_scale(Vec3::splat(if big > 0.9 { 1.0 } else { 0.44 })), Look { emi: 1.0 + open, ..PLAIN });
+    lights.push(Light { pos: c.transform_point3(Vec3::ZERO), range: 6.0 + 5.0 * big + 5.0 * open, col: roadworks::LIGHT * (2.2 + 2.2 * big + 16.0 * open) });
+}
 pub fn item_id(i: Item) -> Id {
     match i {
+        Item::TideGate => Id::GateNew, Item::BaseStone => Id::BaseStone,
         Item::Ramp => Id::Ramp, Item::Still => Id::Still, Item::Planter => Id::Planter, Item::Lantern => Id::Lantern, Item::Hammock => Id::Hammock,
         Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
         Item::Campfire => Id::Campfire, Item::Bed => Id::Bed, Item::Garden => Id::Garden, Item::Chair => Id::Chair, Item::Shelf => Id::Shelf, Item::LampPost => Id::LampPost, Item::FlowerBed => Id::FlowerBed, Item::Fountain => Id::Fountain, Item::Statue => Id::Statue,

@@ -4,6 +4,12 @@ out vec4 o;
 void main(){
   if(uClip>.5&&vP.y<0.) discard;
   vec3 V=normalize(uCam-vP), N=normalize(vN);
+  if(uGhost>1.5){ // The sheet of light in a gate: arms that wind inward, brightest at the rim.
+    vec2 q=vO.xy; float r=length(q), a=atan(q.y,q.x), k=vE.x, w=a*3.+log(r+.06)*5.+uTime*(1.1+k*1.6);
+    float n=vnoise(vec2(cos(a),sin(a))*2.2+vec2(r*5.+uTime*.7,uTime*.23)), arm=pow(.5+.5*sin(w+n*3.),3.);
+    float rim=smoothstep(.72,1.,r), core=exp(-r*r*9.);
+    vec3 col=mix(vec3(.08,.55,.62),vec3(.55,1.,.86),arm*.7+rim*.3)*(arm*(.28+.5*r)+rim*.55+n*.10+core*(.15+k*.9));
+    o=vec4(col*k*(.35+.65*abs(dot(N,V))),1.); return; }
   if(uGhost>.5){ float f=pow(1.-abs(dot(N,V)),2.); float s=.5+.5*sin((vP.x+vP.y+vP.z)*26.-uTime*5.);
     o=vec4(uGhostCol*(.5+f*1.8+smoothstep(.7,1.,s)*.8),.28+f*.5+smoothstep(.75,.95,s)*.25); return; }
   if(dot(N,V)<0.) N=-N;

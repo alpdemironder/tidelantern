@@ -3,6 +3,8 @@ use crate::mesh::{self, Id, LAYERS, STRIDE};
 use crate::scene::*;
 use crate::world::*;
 use glam::*;
+/// Cells along a side of one square of the land mesh. Every island is a whole number of them across.
+const PART: usize = 40;
 use glow::HasContext;
 use std::collections::HashMap;
 
@@ -28,6 +30,8 @@ pub struct Renderer {
     hgt: glow::Texture,
     land: Option<(u32, glow::VertexArray, [glow::Buffer; 2], i32)>,
     land_v: Vec<f32>,
+    /// Squares of the land mesh: first index, middle, radius around it, highest point.
+    land_parts: Vec<(i32, Vec3, f32, f32)>,
     land_cut: u32,
     /// The height picture as it was last sent, and the ground where somebody dug, block by block.
     land_px: Vec<f32>,
@@ -182,7 +186,7 @@ impl Renderer {
             gl.tex_storage_3d(glow::TEXTURE_3D, 1, glow::RG8, crate::island::dig::LIT[0] as i32, crate::island::dig::LIT[2] as i32, crate::island::dig::LIT[1] as i32);
             for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_R, glow::CLAMP_TO_EDGE)] { gl.tex_parameter_i32(glow::TEXTURE_3D, k, v as i32); }
             gl.active_texture(glow::TEXTURE0);
-            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, land_v: vec![], land_cut: 0, land_px: vec![], ground: Default::default(), cave, cave_for: (0, 0, IVec3::ZERO), cave_on: false, cave_px: vec![], open: 1.0, used: 1.0, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
+            let mut r = Renderer { progs, meshes, pad, water, empty, alb: gl.create_texture()?, nrm: gl.create_texture()?, shore, shore_rev: 0, shadow, hgt: gl.create_texture()?, screen: None, land: None, land_v: vec![], land_parts: vec![], land_cut: 0, land_px: vec![], ground: Default::default(), cave, cave_for: (0, 0, IVec3::ZERO), cave_on: false, cave_px: vec![], open: 1.0, used: 1.0, humans: Default::default(), t: HashMap::new(), size: (0, 0), quality, drawn: 0, gl };
             r.make_textures()?;
             Ok(r)
         }
@@ -345,8 +349,19 @@ impl Renderer {
                 let p = vec2(x as f32, y as f32) * CELL - half;
                 let n = isle.lie(p.clamp(Vec2::splat(1.5 - half), Vec2::splat(half - 1.5)));
                 v.extend([p.x, isle.old_ground()[y * nn + x], p.y, n.x, n.y, n.z]);
-                if x + 1 < nn && y + 1 < nn { let a = (y * nn + x) as u32; let n = nn as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); }
             }}
+            // Square by square, so that what is out of view need not be drawn.
+            self.land_parts.clear();
+            let across = (nn - 1) / PART;
+            for part in 0..across * across {
+                let (px, py) = (part % across * PART, part / across * PART);
+                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+                for y in py..=py + PART { for x in px..=px + PART { let h = isle.old_ground()[y * nn + x]; lo = lo.min(h); hi = hi.max(h); } }
+                let side = PART as f32 * CELL;
+                let mid = vec3((px as f32 + PART as f32 * 0.5) * CELL - half, (lo + hi) * 0.5, (py as f32 + PART as f32 * 0.5) * CELL - half);
+                self.land_parts.push((ix.len() as i32, mid, vec3(side, hi - lo, side).length() * 0.5 + 1.0, hi));
+                for y in py..py + PART { for x in px..px + PART { let a = (y * nn + x) as u32; let n = nn as u32; ix.extend([a, a + n, a + n + 1, a, a + n + 1, a + 1]); } }
+            }
             unsafe {
                 let (Ok(vao), Ok(vb), Ok(ib)) = (gl.create_vertex_array(), gl.create_buffer(), gl.create_buffer()) else { return };
                 gl.bind_vertex_array(Some(vao));
@@ -468,7 +483,7 @@ impl Renderer {
                 if let Some((_, v, buf, _)) = &self.land {
                     gl.bind_vertex_array(Some(*v));
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buf[1]));
-                    for (x, y) in holes { gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, ((y * (isle.n - 1) + x) * 24) as i32, &[0u8; 24]); }
+                    for (x, y) in holes { gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, ({ let across = (isle.n - 1) / PART; (y / PART * across + x / PART) * PART * PART + y % PART * PART + x % PART } * 24) as i32, &[0u8; 24]); }
                     gl.bind_vertex_array(None);
                 }
             }
@@ -494,13 +509,30 @@ impl Renderer {
         if self.cave_on { let c = (cam - corner.as_vec3()).floor().clamp(Vec3::ZERO, half * 2.0 - 1.0); self.open = self.cave_px[((c.y as usize * LIT[2] + c.z as usize) * LIT[0] + c.x as usize) * 2] as f32 / 255.0; }
     }
     fn draw_land(&self, w: &World, s: &Scene, pass: Pass) {
-        let Some((_, v, _, n)) = &self.land else { return };
+        let Some((_, v, ..)) = &self.land else { return };
         unsafe {
             self.gl.vertex_attrib_2_f32(2, 0.0, 0.0);
             self.gl.bind_vertex_array(Some(*v));
-            self.gl.draw_elements(glow::TRIANGLES, *n, glow::UNSIGNED_INT, 0);
             let at = w.isle.as_ref().map_or(Vec3::ZERO, |i| (i.at - w.place).extend(0.0).xzy());
-            let fwd = -s.view.inverse().z_axis.truncate();
+            let back = s.view.inverse();
+            let (fwd, right) = (-back.z_axis.truncate(), back.x_axis.truncate());
+            // Edges of the picture, a little widened: the sides of the view hold however far one looks up or down.
+            let (sin, cos) = ((s.fov * 0.5).tan() * (self.size.0 as f32 / self.size.1 as f32) * 1.04).atan().sin_cos();
+            // Neighbouring squares go out in one call.
+            let mut run: Option<(i32, i32)> = None;
+            let send = |r: Option<(i32, i32)>| if let Some((a, n)) = r { self.gl.draw_elements(glow::TRIANGLES, n, glow::UNSIGNED_INT, a * 4); };
+            for (first, mid, r, hi) in &self.land_parts {
+                let to = *mid + at - s.cam;
+                let far = !s.under && s.cam.y > 0.5 && *hi < -9.0;
+                // The mirror looks up from below the sea, but the same way round.
+                let out = pass == Pass::Shadow && to.xz().length() > 150.0 + r
+                    || pass != Pass::Shadow && (to.dot(fwd) < -r - if pass == Pass::Mirror { 2.0 * s.cam.y.abs() } else { 0.0 } || pass == Pass::Main && to.dot(right).abs() * cos - to.dot(fwd) * sin > *r)
+                    || pass == Pass::Mirror && *hi < 0.0;
+                if far || out { continue; }
+                let n = (PART * PART * 6) as i32;
+                run = match run { Some((a, m)) if a + m == *first => Some((a, m + n)), old => { send(old); Some((*first, n)) } };
+            }
+            send(run);
             for g in self.ground.values() {
                 let to = g.mid + at - s.cam;
                 let d = to.xz().length();
@@ -745,6 +777,13 @@ impl Renderer {
                 self.f("rain", "uRight", &inv.x_axis.truncate().to_array());
                 self.f("rain", "uCover", &[s.cover as i32 as f32]);
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, [900, 2200, 4500][self.quality as usize]);
+            }
+            if s.films.0.iter().any(|v| !v.is_empty()) {
+                gl.blend_func(glow::ONE, glow::ONE);
+                self.upload(&s.films);
+                self.common("mesh", s, w, s.cam, vp, sm);
+                self.f("mesh", "uGhost", &[2.0]);
+                self.draw(&s.films, false, true, false);
             }
             if s.ghost.0.iter().any(|v| !v.is_empty()) {
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);

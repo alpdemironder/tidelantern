@@ -16,7 +16,7 @@ const ALL: u8 = 255;
 /// Seconds without a word before a friend counts as gone.
 const SILENT: f32 = 20.0;
 /// What everybody aboard hears of.
-const SHARED: [&str; 24] = ["boom", "tune", "bell", "night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
+const SHARED: [&str; 28] = ["road", "arrive", "shut", "wake", "boom", "tune", "bell", "night", "dawn", "storm", "thunder", "bite", "sight", "giant", "anchor", "crash", "scrape", "near", "win", "quest", "repel", "flare", "sleep", "chart", "land", "chat", "aboard", "left"];
 /// What a guest's own game may say; the rest comes from the host.
 const OWN: [&str; 5] = ["foot_deck", "foot_sand", "step", "splash", "draw"];
 
@@ -74,7 +74,7 @@ pub struct Folk { pub who: u8, pub pos: Vec3, pub ashore: bool, pub swims: bool,
 /// A thing done from a menu. A guest's are sent to the host.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn, Lift }
+pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn, Lift, Road, Base, Name }
 
 #[derive(Default)]
 pub struct Net {
@@ -114,6 +114,8 @@ pub struct Net {
     aims: [Vec<(Vec3, f32)>; 2],
     held_input: Input,
     raft_frame: u32,
+    /// Gates that are awake, as the host tells them.
+    pub roads: Vec<(Cell, bool)>,
 }
 
 impl Net {
@@ -283,6 +285,9 @@ impl World {
             Act::Mark => self.set_mark((a[0], a[1])),
             Act::Turn => self.turn_placed(a[0] != 0, a[1].clamp(0, 18) as u8),
             Act::Lift => self.lift(),
+            Act::Road => self.call_road((a[0], a[1])),
+            Act::Base => self.tend_base(a[0]),
+            Act::Name => self.name_base(a),
         }
     }
     /// How this world is played. Only its owner can change it.
@@ -354,9 +359,11 @@ impl World {
     pub(super) fn for_mate(&mut self, who: u8, f: impl FnOnce(&mut World)) -> bool {
         let Some(n) = self.net.mates.iter().position(|m| m.body.who == who) else { return false };
         let mut m = self.net.mates.remove(n);
+        let was = m.body.pos;
         m.body.swap(self);
         f(self);
         m.body.swap(self);
+        if m.body.pos != was { m.warp = m.warp.wrapping_add(1); }
         self.net.mates.insert(n, m);
         true
     }
@@ -500,11 +507,12 @@ impl World {
         // Only the camp in sight matters to them.
         s.camps.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
         s.mined.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
+        s.bases.retain(|b| self.has_stone(b.0));
         for (_, c) in &mut s.camps { c.seen = 0.0; }
         for (_, t) in s.tiles.iter_mut().chain(s.camps.iter_mut().flat_map(|c| &mut c.1.tiles)) { t.hp = t.hp.ceil(); t.grow = (t.grow * 20.0).floor() / 20.0; }
         let crew: Vec<Value> = std::iter::once(json!([0, 0, self.net.name, self.net.look, null, self.kit, 0, 0]))
             .chain(self.net.mates.iter().map(|m| json!([m.body.who, m.token, m.name, m.look, m.body.pack, m.body.kit, m.body.gear, m.ack]))).collect();
-        json!({ "save": s, "open": self.open.iter().collect::<Vec<_>>(), "crew": crew, "fixed": self.fixed }).to_string()
+        json!({ "save": s, "open": self.open.iter().collect::<Vec<_>>(), "crew": crew, "fixed": self.fixed, "roads": self.roads() }).to_string()
     }
     fn fast(&mut self) -> String {
         self.net.frame += 1;
@@ -625,7 +633,7 @@ impl World {
         match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 3 { self.hear_host(&v) } else if v["h"].is_u64() && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
     }
 }
-const ACTS: [Act; 16] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift];
+const ACTS: [Act; 19] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift, Act::Road, Act::Base, Act::Name];
 const SPECIES: [Species; 9] = [Species::Crab, Species::Cinderback, Species::Hopper, Species::Stiltback, Species::Mirehorn, Species::Sailback, Species::Glowslug, Species::Sandmaw, Species::Needlejaw];
 
 // ---- a guest --------------------------------------------------------------------
@@ -634,6 +642,7 @@ impl World {
     pub(super) fn step_guest(&mut self, dt: f32, input: &Input) {
         self.clock += dt;
         if !self.net.ready { return; }
+        self.step_road(dt);
         self.time += dt / self.day_len();
         self.swing = (self.swing - dt * 2.6).max(0.0);
         self.hurt = (self.hurt - dt * 1.4).max(0.0);
@@ -647,7 +656,7 @@ impl World {
         let k = if far { 1.0 } else { 1.0 - (-dt * 5.0).exp() };
         self.place = self.place.lerp(self.net.place, k);
         self.course = wrap(self.course + wrap(self.net.course - self.course) * k);
-        if far { self.isle = None; } else { self.slide(old, was); }
+        if far { self.drop_isle(); } else { self.slide(old, was); }
         self.pool = chart::around(self.seed, self.place, 1).into_iter().find(|s| s.what == Place::Gyre && s.at.distance(self.place) < SIGHT).map(|s| s.at).filter(|_| !self.fixed);
         self.giant_in = 1e9;
         self.step_world(0.0);
@@ -706,6 +715,8 @@ impl World {
             if who != ALL && who != self.who { continue; }
             let (kind, text) = (plain(e[2].as_str().unwrap_or(""), 16), e[3].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(200).collect());
             if kind == "dug" { self.dug_too(e[3].as_str().unwrap_or("")); continue; }
+            if kind == "road" { self.road = Some(Road::seen()); }
+            if kind == "arrive" || kind == "shut" { self.road = None; }
             if kind == "chip" || kind == "hit" { self.swing = self.swing.max(0.6); }
             self.events.push(Event { kind: kind.into(), text });
         }
@@ -749,6 +760,7 @@ impl World {
         self.adopt(save, settled);
         self.open = serde_json::from_value(v["open"].clone()).unwrap_or_default();
         self.fixed = v["fixed"] == true;
+        self.net.roads = serde_json::from_value(v["roads"].clone()).unwrap_or_default();
         self.net.ready = true;
     }
     fn adopt(&mut self, s: Save, settled: bool) {
@@ -777,12 +789,14 @@ impl World {
         (self.pearls, self.extras, self.mark, self.crowned) = (s.pearls, s.extras, s.mark, s.crowned);
         self.pages = s.pages;
         self.rules = s.rules;
+        (self.woken, self.bases, self.home) = (s.woken.into_iter().collect(), s.bases.into_iter().collect(), s.home);
         self.stands = s.stands.into_iter().map(|(c, n, p)| ((c, n), p)).collect();
         self.lit = s.lit.into_iter().collect();
         self.known = s.known.into_iter().collect();
         self.taken = s.taken.into_iter().map(|(c, d, v)| (c, (d, v))).collect();
         if let Some(i) = &mut self.isle { i.found = self.known.get(&i.cell) == Some(&3); }
         self.yield_houses();
+        self.yield_ring();
     }
     fn hear_fast(&mut self, b: &[u8]) {
         let mut e = Eye(b, false);
@@ -893,13 +907,13 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     const DT: f32 = 1.0 / 60.0;
     /// A host and its guests in one room, a message about every tenth of a second. `lose` drops one message in so many.
-    struct Party { host: World, guests: Vec<World>, n: u32, lose: u32, longest: usize }
+    pub struct Party { pub host: World, pub guests: Vec<World>, n: u32, lose: u32, longest: usize }
     impl Party {
-        fn new(guests: usize) -> Party {
+        pub fn new(guests: usize) -> Party {
             let mut host = World::new(7);
             host.host("Ada", "");
             let mut p = Party { host, guests: (0..guests).map(|k| World::visit(&format!("Guest {k}"), "abc", &format!("id{k}"), 100 + k as u32)).collect(), n: 0, lose: 0, longest: 0 };
@@ -907,7 +921,7 @@ mod tests {
             assert!(p.guests.iter().all(|g| g.joined().0), "everybody gets aboard");
             p
         }
-        fn run(&mut self, secs: f32, host: &Input, guests: &[Input]) {
+        pub fn run(&mut self, secs: f32, host: &Input, guests: &[Input]) {
             for _ in 0..(secs / DT) as u32 {
                 self.n += 1;
                 self.host.step(DT, host);

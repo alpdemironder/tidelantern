@@ -6,6 +6,6 @@ const wasm_bindgen=(()=>{const A=window.TideApp;let q=[],due=false;
   const load=async()=>{for(;;){const r=ask('ready',[]);if(r===true)return;if(typeof r==='string')throw r;await new Promise(f=>setTimeout(f,120))}};
   class Game{constructor(_,seed,quality){A.quality(quality);send('restart',[seed])}free(){}draw(){}resize(){}
     set_me(p,d){send('set_me',[Array.from(p),d])}}
-  for(const n of ['input','step','look','studio','shoulder','photo','zoom','set_tool','set_piece','set_glaze','set_fold','rotate','set_free','set_taste','set_rules','lift','undo','pick','anchor','set_mark','trade','eat','drink','next_arm','craft','shift','send_slot','stow','tidy','toss','use_slot','shut_chest','lan_join','lan_find','leave','introduce','say'])Game.prototype[n]=function(...a){send(n,a)};
-  for(const n of ['hud','relief','chart','trades','costs','rules','lore','save','load','me_default','pack','book','lan_host','lan_list','lan_state'])Game.prototype[n]=function(...a){return ask(n,a)};
+  for(const n of ['input','step','look','studio','shoulder','photo','aside','zoom','set_tool','set_piece','set_glaze','set_fold','rotate','set_free','set_taste','set_rules','lift','undo','pick','anchor','set_mark','travel','tend_base','name_base','trade','eat','drink','next_arm','craft','shift','send_slot','stow','tidy','toss','use_slot','shut_chest','lan_join','lan_find','leave','introduce','say'])Game.prototype[n]=function(...a){send(n,a)};
+  for(const n of ['hud','brief','relief','chart','roads','base','trades','costs','rules','lore','save','load','me_default','pack','book','lan_host','lan_list','lan_state'])Game.prototype[n]=function(...a){return ask(n,a)};
   load.Game=Game;return load})();

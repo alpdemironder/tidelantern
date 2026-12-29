@@ -16,12 +16,12 @@ pub type Pose = [f32; 4];
 pub fn is_loose(l: i32) -> bool { !(0..LOOSE).contains(&l) }
 
 /// The pieces that came with free placing, in the order of `Piece` and `Item`.
-pub const DECOR: [Item; 44] = [
+pub const DECOR: [Item; 46] = [
     Item::Stool, Item::Sofa, Item::Desk, Item::Bookcase, Item::Wardrobe, Item::Screen, Item::Rug, Item::Runner, Item::Fireplace, Item::Telescope,
     Item::Vase, Item::Candles, Item::TeaSet, Item::Globe, Item::MusicBox, Item::FishTank, Item::WindChime,
     Item::Painting, Item::Clock, Item::WallLamp, Item::Trophy, Item::WallShelf, Item::Mirror, Item::Ivy,
     Item::PottedTree, Item::Hedge, Item::StoneLamp, Item::Well, Item::Sundial, Item::Barrel, Item::Signpost, Item::Parasol, Item::FlagPole, Item::StringLights, Item::Brazier, Item::Bell, Item::Woodpile,
-    Item::PitProp, Item::MineLamp, Item::Track, Item::Cart, Item::Winch, Item::DrillRig, Item::Smelter,
+    Item::PitProp, Item::MineLamp, Item::Track, Item::Cart, Item::Winch, Item::DrillRig, Item::Smelter, Item::TideGate, Item::BaseStone,
 ];
 /// How much room a thing takes: radius, half length to either side, height, how high its top is if things can stand on it, and whether it stops a walker.
 #[derive(Clone, Copy)]
@@ -43,9 +43,9 @@ impl Item {
             Painting => (0.05, 0.36, 0.62, 0.0), Clock => (0.06, 0.16, 0.44, 0.0), WallLamp => (0.12, 0.0, 0.44, 0.0), Trophy => (0.20, 0.10, 0.5, 0.0), WallShelf => (0.13, 0.28, 0.10, 0.03), Mirror => (0.04, 0.20, 0.9, 0.0), Ivy => (0.06, 0.40, 1.3, 0.0),
             PottedTree => (0.26, 0.0, 1.9, 0.0), Hedge => (0.26, 0.42, 1.0, 0.0), StoneLamp => (0.24, 0.0, 1.25, 0.0), Well => (0.56, 0.0, 2.1, 0.0), Sundial => (0.26, 0.0, 1.0, 0.0), Barrel => (0.28, 0.0, 0.84, 0.84),
             Signpost => (0.10, 0.0, 1.7, 0.0), Parasol => (0.10, 0.0, 2.3, 0.0), FlagPole => (0.10, 0.0, 4.4, 0.0), StringLights => (0.08, 1.12, 2.2, 0.0), Brazier => (0.26, 0.0, 0.9, 0.0), Bell => (0.20, 0.34, 1.8, 0.0), Woodpile => (0.26, 0.40, 0.75, 0.0),
-            PitProp => (0.16, 0.0, 2.3, 0.0), MineLamp => (0.14, 0.0, 1.8, 0.0), Track => (0.40, 0.42, 0.12, 0.0), Cart => (0.34, 0.26, 0.95, 0.0), Winch => (1.30, 0.0, 3.6, 0.0), DrillRig => (0.80, 0.0, 3.0, 0.0), Smelter => (0.66, 0.0, 2.3, 0.0),
+            PitProp => (0.16, 0.0, 2.3, 0.0), MineLamp => (0.14, 0.0, 1.8, 0.0), Track => (0.40, 0.42, 0.12, 0.0), Cart => (0.34, 0.26, 0.95, 0.0), Winch => (1.30, 0.0, 3.6, 0.0), DrillRig => (0.80, 0.0, 3.0, 0.0), Smelter => (0.66, 0.0, 2.3, 0.0), TideGate => (0.22, 1.0, 2.45, 0.0), BaseStone => (0.46, 0.0, 1.6, 0.0),
         };
-        Bulk { r, long, tall, top, solid: r > 0.0 && !self.hung() && !self.dainty() && !matches!(self, Hammock | StringLights | PitProp | MineLamp | Winch) }
+        Bulk { r, long, tall, top, solid: r > 0.0 && !self.hung() && !self.dainty() && !matches!(self, Hammock | StringLights | PitProp | MineLamp | Winch | TideGate) }
     }
     /// Goes on a wall.
     pub fn hung(self) -> bool { matches!(self, Item::Painting | Item::Clock | Item::WallLamp | Item::Trophy | Item::WallShelf | Item::Mirror | Item::Ivy) }
@@ -263,7 +263,7 @@ impl World {
             let l = free.next()?;
             let why = if !wrong.is_empty() { wrong } else if used + n as usize >= MANY { "Too many loose pieces here" } else { self.check_free(piece, &o, land) };
             let p = self.off_grid(vec2(o[0], o[2]), if land { LAND } else { 0 });
-            Some(Ghost { target: if piece.edge().is_some() { Target::Edge((0, 0, l, 0)) } else { Target::Tile((0, 0, l)) }, rot: 0, ok: why.is_empty(), why, at: vec3(p.x, o[1] - if land { DECK_Y } else { 0.0 }, p.y), pose: Some(o) })
+            Some(Ghost { piece, target: if piece.edge().is_some() { Target::Edge((0, 0, l, 0)) } else { Target::Tile((0, 0, l)) }, rot: 0, ok: why.is_empty(), why, at: vec3(p.x, o[1] - if land { DECK_Y } else { 0.0 }, p.y), pose: Some(o) })
         }).collect()
     }
     /// Why a piece cannot stand there, or an empty string.
@@ -271,6 +271,7 @@ impl World {
         const TAKEN: &str = "Something is already here";
         if !self.known(piece) { return "Find its pattern stone on an island"; }
         if land && piece.item().is_some_and(Item::seagoing) { return "This belongs on the raft"; }
+        if piece == Piece::BaseStone { if !land { return "Bases stand on land"; } if self.stone().is_some() { return "This island has its stone"; } }
         let c = vec2(o[0], o[2]);
         let l = if land { LAND } else { 0 };
         let p = self.off_grid(c, l);
@@ -447,7 +448,7 @@ mod tests {
     }
     #[test]
     fn every_piece_knows_its_size() {
-        assert_eq!(PIECES.len(), 60 + DECOR.len());
+        assert_eq!(PIECES.len(), 60 + DECOR.len() + PLOTS.len());
         for (n, i) in DECOR.iter().enumerate() {
             assert_eq!(Piece::item(PIECES[60 + n].0), Some(*i), "{:?}", PIECES[60 + n].0);
             assert_eq!(*i as usize - Item::Stool as usize, n);

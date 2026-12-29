@@ -21,20 +21,24 @@ pub const PIT: f32 = -31.0;
 pub const CRUSH: f32 = -18.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Biome { Bellgrove, Glasswaste, Observatory, Sporefen, Emberfell, Frostmere, Saltcrown, Stair, Shelf, Ribs, Ring, Shoals, Moorage, Howl, Bluehole, Highmeadow, Redmesa, Crescent }
+pub enum Biome { Bellgrove, Glasswaste, Observatory, Sporefen, Emberfell, Frostmere, Saltcrown, Stair, Shelf, Ribs, Ring, Shoals, Moorage, Howl, Bluehole, Highmeadow, Redmesa, Crescent, Heartland, Sunlands }
 /// The old places: each keeps a beacon.
 pub const RELICS: [Biome; 5] = [Biome::Stair, Biome::Shelf, Biome::Ribs, Biome::Ring, Biome::Shoals];
 /// Biomes from here on have their own shape and a name of their own.
 impl Biome {
     /// Half the width of its height field. The great islands have room for whole villages.
-    pub fn half(self) -> f32 { if self.big() { 120.0 } else { 60.0 } }
-    pub fn big(self) -> bool { BIG.contains(&self) }
+    pub fn half(self) -> f32 { if self.vast() { 210.0 } else if self.big() { 120.0 } else { 60.0 } }
+    pub fn big(self) -> bool { BIG.contains(&self) || self.vast() }
+    /// The mainlands. No height field can be wider: a stroke of the pick knows places up to 204 m from the middle.
+    pub fn vast(self) -> bool { VAST.contains(&self) }
     pub fn title(self) -> Option<&'static str> {
         Some(match self { Biome::Stair => "The Drowned Stair", Biome::Shelf => "The Shattered Shelf", Biome::Ribs => "The Old Ribs", Biome::Ring => "The Quiet Ring", Biome::Shoals => "The Barge Shoals", Biome::Moorage => "Tollkeeper's Moorage", Biome::Howl => "The Howl", Biome::Bluehole => "The Blue Hole", _ => return None })
     }
 }
 /// The great islands.
 pub const BIG: [Biome; 3] = [Biome::Highmeadow, Biome::Redmesa, Biome::Crescent];
+/// The mainlands.
+pub const VAST: [Biome; 2] = [Biome::Heartland, Biome::Sunlands];
 /// The order islands come up in.
 pub const BIOMES: [Biome; 7] = [Biome::Bellgrove, Biome::Sporefen, Biome::Frostmere, Biome::Observatory, Biome::Emberfell, Biome::Glasswaste, Biome::Saltcrown];
 /// What lies on the sea bed round an island.
@@ -42,7 +46,7 @@ pub const BIOMES: [Biome; 7] = [Biome::Bellgrove, Biome::Sporefen, Biome::Frostm
 pub enum Deep { Kelpwood, Shipgrave, Sunkencourt, Glowgarden, Smokers }
 impl Deep { pub fn name(self) -> &'static str { match self { Deep::Kelpwood => "The Kelpwood", Deep::Shipgrave => "The Barge Graves", Deep::Sunkencourt => "The Sunken Court", Deep::Glowgarden => "The Glow Garden", Deep::Smokers => "The Black Chimneys" } } }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell, PitProp, Track, Cart, MineLamp, Lectern, Coffer }
+pub enum PropKind { BellTree, Spire, Column, Arch, RingRuin, Boulder, Vein, Reeds, Tiles, Bloom, GlassNode, Chest, Stone, Coral, Puffcap, FanTree, RimeTree, FireVent, SaltSpire, Lampweed, AirVent, Clam, Kelp, Wreck, Beacon, Tower, Rib, Skull, Berg, Trader, Jetty, Needle, Smoker, Sponge, SeaFan, Anemone, Vault, Bell, PitProp, Track, Cart, MineLamp, Lectern, Coffer, TideGate }
 impl PropKind {
     /// Collision radius at scale 1.
     pub fn radius(self) -> f32 {
@@ -62,7 +66,7 @@ impl PropKind {
     pub fn label(self) -> Option<&'static str> {
         Some(match self {
             PropKind::Vein => "Chip copper", PropKind::Reeds => "Cut reeds", PropKind::Tiles => "Pry up shell", PropKind::Bloom => "Pick ember bloom",
-            PropKind::GlassNode => "Break off glass", PropKind::Chest => "Open capsule", PropKind::Stone => "Read the pattern stone", PropKind::Lampweed => "Pick berries", PropKind::Clam => "Take the pearl", PropKind::Kelp => "Cut giant kelp", PropKind::Beacon => "Light the beacon", PropKind::Trader => "Trade", PropKind::Needle => "Kindle the Mother Lens", PropKind::Lectern => "Read the book", PropKind::Coffer => "Open the chest", _ => return None,
+            PropKind::GlassNode => "Break off glass", PropKind::Chest => "Open capsule", PropKind::Stone => "Read the pattern stone", PropKind::Lampweed => "Pick berries", PropKind::Clam => "Take the pearl", PropKind::Kelp => "Cut giant kelp", PropKind::Beacon => "Light the beacon", PropKind::Trader => "Trade", PropKind::Needle => "Kindle the Mother Lens", PropKind::Lectern => "Read the book", PropKind::Coffer => "Open the chest", PropKind::TideGate => "Old gate", _ => return None,
         })
     }
 }
@@ -257,13 +261,63 @@ fn shape(b: Biome, p: Vec2, s: u32) -> Option<f32> {
             let t = smooth(7.0, 26.0, e) * 3.3 * (0.25 + 1.1 * fbm(p * 0.022, s + 11));
             (e * 0.20).min(1.7) + STOREY * (t.floor() + smooth(0.55, 0.98, t.fract())) + (fbm(p * 0.10, s + 6) - 0.5) * 0.25
         }
+        // A green mainland: steps of level ground, snowy mountains on one side, and an inlet on the other that leads a raft to a lake.
+        Biome::Heartland => {
+            let (e, u, along, across) = vast_shape(p, s);
+            let wind = (along * 0.030 + hash(3, 5, s) * 6.0).sin() * 15.0 * smooth(20.0, 70.0, along);
+            let inlet = if along > 0.0 { (across - wind).abs() - 15.0 - along * 0.05 } else { 99.0 };
+            if e < 0.0 { return Some(shelf(p, s, e).min(if inlet < 0.0 { (inlet * 0.62).max(-7.5) } else { 0.0 })); }
+            let t = smooth(0.10, 0.52, e) * 4.0 * (0.06 + 1.15 * fbm(p * 0.0125, s + 11));
+            let plain = (e * 30.0).min(1.7) + STOREY * (t.floor() + smooth(0.62, 0.98, t.fract())) + (fbm(p * 0.10, s + 6) - 0.5) * 0.25;
+            let ridge = 1.0 - (2.0 * fbm(p * 0.0165 + 3.0, s + 17) - 1.0).abs();
+            let high = smooth(-22.0, -92.0, along + 26.0 * (fbm(p * 0.02, s + 19) - 0.5)) * smooth(0.05, 0.30, e);
+            let v = plain + high * (6.0 + 30.0 * ridge * ridge + 5.0 * (fbm(p * 0.07, s + 21) - 0.5));
+            let lake = p.distance(u * 14.0) - 33.0 - 9.0 * (fbm(p * 0.045, s + 27) - 0.5);
+            let d = inlet.min(lake);
+            v.min(if d < 0.0 { (d * 0.62).max(-7.5) } else { (d * 0.30).min(1.5) + (d - 7.0).max(0.0) * 0.55 })
+        }
+        // A desert mainland: dunes, red table rocks and a green spring, cut in two by a gorge one can sail through.
+        Biome::Sunlands => {
+            let (e, u, along, across) = vast_shape(p, s);
+            let wind = (along * 0.021 + hash(3, 5, s) * 6.0).sin() * 20.0;
+            let gorge = (across - wind).abs() - 17.0 - 3.0 * (fbm(p * 0.05, s + 35) - 0.5);
+            if e < 0.0 { return Some(shelf(p, s, e).min(if gorge < 0.0 { (gorge * 0.9).max(-7.5) } else { 0.0 })); }
+            let hills = fbm(p * 0.03, s + 11);
+            let dune = ((p.x * 0.14 + p.y * 0.09 + hills * 9.0).sin() * 0.5 + 0.5) * 3.0 * hills * smooth(0.06, 0.18, e);
+            let rocky = smooth(0.50, 0.58, fbm(p * 0.0115 + 5.0, s + 29) + 0.10 * smooth(46.0, 10.0, across.abs()));
+            let steps = (8.5 * fbm(p * 0.018 + 1.0, s + 31) - 1.0).floor().clamp(1.0, 6.0) * STOREY;
+            let q = fbm(p * 0.045, s + 7);
+            let way = smooth(0.42, 0.60, q);
+            let table = steps * smooth(0.0, 0.10 + 0.9 * (1.0 - way), rocky) * smooth(0.05, 0.12, e);
+            let v = (e * 30.0).min(1.7) + dune * (1.0 - rocky) + table + (fbm(p * 0.10, s + 6) - 0.5) * 0.3;
+            let spring = p.distance(vec2(-u.y, u.x) * 78.0 * if hash(7, 1, s) < 0.5 { 1.0 } else { -1.0 }) - 13.0 - 8.0 * (fbm(p * 0.06, s + 33) - 0.5);
+            let v = v.min(if spring < 0.0 { (spring * 0.25).max(-2.0) } else { 0.6 + spring * 0.16 });
+            v.min(if gorge < 0.0 { (gorge * 0.9).max(-7.5) } else { gorge * 1.6 })
+        }
         _ => return None,
     })
+}
+/// The sea bed off a mainland's coast.
+fn shelf(p: Vec2, s: u32, e: f32) -> f32 { (e * 82.0 + (fbm(p * 0.16, s + 5) - 0.5) * 1.8 * smooth(0.0, -0.06, e)).max(DEEP) }
+/// The outline every mainland shares: how far inside the coast a place lies, the way its water runs, and where the place is along that way and beside it.
+fn vast_shape(p: Vec2, s: u32) -> (f32, Vec2, f32, f32) {
+    let u = Vec2::from_angle(hash(11, 4, s) * 6.283);
+    let r = p.length();
+    let e = 1.0 - r / (170.0 * (0.76 + 0.44 * fbm(p * 0.011 + 9.0, s)));
+    (e.min((178.0 - r) / 170.0), u, p.dot(u), p.dot(vec2(-u.y, u.x)))
 }
 /// Great islands rise in steps of one storey, so houses on two steps can meet.
 const STOREY: f32 = 2.6;
 
 impl Island {
+    fn christen(rng: &mut Rng, biome: Biome) -> String {
+        const A: [&str; 10] = ["Ash", "Bell", "Cinder", "Hollow", "Lull", "Marrow", "Pale", "Salt", "Thorn", "Wick"];
+        const B: [&str; 7] = ["holm", "skerry", "reach", "crown", "mere", "rest", "fold"];
+        let name = format!("{}{}", A[rng.idx(A.len())], B[rng.idx(B.len())]);
+        biome.title().map_or(name, str::to_string)
+    }
+    /// What an island will be called, without making it.
+    pub fn name_of(seed: u32, biome: Biome) -> String { let mut rng = Rng(seed | 1); for _ in 0..6 { rng.next(); } Self::christen(&mut rng, biome) }
     pub fn new(id: u32, seed: u32, biome: Biome, pos: Vec2) -> Self {
         let mut rng = Rng(seed | 1);
         for _ in 0..4 { rng.next(); }
@@ -310,10 +364,7 @@ impl Island {
                 h[i] = g[i] * 0.4 + (g[i - 1] + g[i + 1] + g[i - n] + g[i + n]) * 0.1 + (g[i - n - 1] + g[i - n + 1] + g[i + n - 1] + g[i + n + 1]) * 0.05;
             }}
         }
-        const A: [&str; 10] = ["Ash", "Bell", "Cinder", "Hollow", "Lull", "Marrow", "Pale", "Salt", "Thorn", "Wick"];
-        const B: [&str; 7] = ["holm", "skerry", "reach", "crown", "mere", "rest", "fold"];
-        let name = format!("{}{}", A[rng.idx(A.len())], B[rng.idx(B.len())]);
-        let name = biome.title().map_or(name, str::to_string);
+        let name = Self::christen(&mut rng, biome);
         let mut isle = Island { id, biome, name, pos, rot: 0.0, at: pos, cell: (0, 0), n, half, h, raw: vec![], whole: vec![], dug: Default::default(), lumps: vec![], keep: vec![], mouths: vec![], houses: vec![], decks: vec![], built: Default::default(), piers: vec![], cut: 0, props: vec![], beasts: vec![], fallen: vec![], found: false, dived: false, deep: [Deep::Kelpwood, Deep::Glowgarden, Deep::Shipgrave, Deep::Smokers, Deep::Sunkencourt][id as usize % 5] };
         if biome == Biome::Bluehole { isle.deep = Deep::Glowgarden; }
         if biome == Biome::Shoals { isle.deep = Deep::Shipgrave; }
@@ -390,7 +441,7 @@ impl Island {
         // The pattern stone stands on the highest ground you can walk to.
         let mut top = (0.0, Vec2::ZERO);
         let n = self.n;
-        let (half, much) = (self.half, if self.biome.big() { 3 } else { 1 });
+        let (half, much) = (self.half, if self.biome.vast() { 6 } else if self.biome.big() { 3 } else { 1 });
         for y in 0..n { for x in 0..n { if ok[y * n + x] && self.at(x, y) > top.0 { top = (self.at(x, y), vec2(x as f32, y as f32) * CELL - half); } } }
         let top = if self.biome == Biome::Stair { Vec2::ZERO } else { top.1 };
         let put = |s: &mut Self, kind, p: Vec2, rot, scale, hp| { let y = s.local(p); s.props.push(Prop { id: 0, kind, pos: vec3(p.x, y, p.y), rot, scale, hp, shake: 0.0 }); };
@@ -416,6 +467,8 @@ impl Island {
             Biome::Highmeadow => vec![(BellTree, 58, 0.8, 1.7, false), (Boulder, 16, 0.6, 1.4, false), (Reeds, 24, 0.9, 1.4, true), (Vein, 9, 0.9, 1.2, true), (Bloom, 7, 1.0, 1.4, true), (Lampweed, 9, 0.9, 1.3, true), (Tiles, 7, 1.0, 1.2, true), (Chest, 4, 1.0, 1.0, true), (Arch, 3, 1.0, 1.3, true)],
             Biome::Redmesa => vec![(FanTree, 26, 0.7, 1.3, false), (Boulder, 30, 0.6, 1.7, false), (Spire, 14, 0.7, 1.6, false), (Vein, 16, 0.9, 1.3, true), (GlassNode, 9, 0.9, 1.3, true), (Bloom, 10, 1.0, 1.5, true), (Tiles, 10, 0.9, 1.3, true), (Column, 8, 0.9, 1.4, false), (Chest, 5, 1.0, 1.0, true)],
             Biome::Crescent => vec![(FanTree, 34, 0.7, 1.4, false), (BellTree, 18, 0.7, 1.3, false), (Puffcap, 10, 0.6, 1.3, false), (Reeds, 26, 0.9, 1.3, true), (Lampweed, 12, 0.9, 1.3, true), (Boulder, 14, 0.6, 1.3, false), (Vein, 9, 0.9, 1.2, true), (Tiles, 10, 0.9, 1.3, true), (Bloom, 6, 1.0, 1.3, true), (Chest, 5, 1.0, 1.0, true)],
+            Biome::Heartland => vec![(BellTree, 150, 0.8, 1.8, false), (RimeTree, 60, 0.7, 1.5, false), (FanTree, 24, 0.7, 1.3, false), (Boulder, 50, 0.6, 1.7, false), (Reeds, 54, 0.9, 1.4, true), (Vein, 24, 0.9, 1.3, true), (Bloom, 14, 1.0, 1.4, true), (Lampweed, 24, 0.9, 1.3, true), (GlassNode, 12, 0.9, 1.4, true), (Tiles, 16, 1.0, 1.2, true), (Column, 8, 0.9, 1.3, false), (Arch, 3, 0.9, 1.2, true), (Chest, 9, 1.0, 1.0, true)],
+            Biome::Sunlands => vec![(FanTree, 70, 0.7, 1.4, false), (Boulder, 70, 0.6, 1.8, false), (Spire, 34, 0.7, 1.7, false), (SaltSpire, 22, 0.7, 1.5, false), (Reeds, 30, 0.9, 1.3, true), (Vein, 34, 0.9, 1.3, true), (GlassNode, 24, 0.9, 1.3, true), (Bloom, 20, 1.0, 1.5, true), (Tiles, 20, 0.9, 1.3, true), (Column, 14, 0.8, 1.3, false), (Arch, 5, 0.9, 1.25, true), (Chest, 10, 1.0, 1.0, true)],
         };
         // Great bones, hulks and jetties go down first, where they belong.
         match self.biome {
@@ -441,11 +494,13 @@ impl Island {
             let (mut left, mut tries) = (n, 0);
             while left > 0 && tries < 900 * much {
                 tries += 1;
-                let wide = if self.biome.big() { 92.0 } else if self.biome as i32 >= Biome::Stair as i32 { 45.0 } else { 34.0 };
+                let wide = if self.biome.vast() { 172.0 } else if self.biome.big() { 92.0 } else if self.biome as i32 >= Biome::Stair as i32 { 45.0 } else { 34.0 };
                 let p = vec2(rng.range(-wide, wide), rng.range(-wide, wide));
                 let h = self.local(p);
                 let g = ((p + half) / CELL).round();
                 let gap = if matches!(kind, BellTree | Spire | Column | Arch | Puffcap | FanTree | RimeTree | SaltSpire | FireVent) { 3.0 } else if matches!(kind, Tower | Berg) { 6.5 } else { 1.9 };
+                // On a mainland each thing keeps to its own ground: snow trees up high, reeds and fans by the water.
+                if self.biome.vast() && !match kind { RimeTree => h > 14.0, GlassNode if self.biome == Biome::Heartland => h > 10.0, BellTree => h < 13.0, Reeds => h < 2.6, FanTree => h < 3.4, Lampweed => h < 9.0, _ => true } { continue; }
                 if h < 0.75 || self.normal(p).y < 0.80 || (need && !ok[g.y as usize * self.n + g.x as usize]) || p.distance(top) < 3.4 { continue; }
                 if self.props.iter().any(|q| q.pos.xz().distance(p) < gap) { continue; }
                 put(self, kind, p, rng.range(0.0, 6.28), rng.range(a, b), if kind == Chest { 1 } else { 3 });
@@ -465,7 +520,7 @@ impl Island {
         if hole { for k in 0..5 { let a = k as f32 * 1.2566; put(self, if k == 0 { Vault } else { Clam }, Vec2::from_angle(a) * if k == 0 { 0.0 } else { 6.5 }, a, 1.0, if k == 0 { 5 } else { 1 }); put(self, Anemone, Vec2::from_angle(a + 0.6) * 7.5, a, 1.3, 2); put(self, Smoker, Vec2::from_angle(a + 0.3) * 9.0, a, 1.0, 3); } put(self, Bell, vec2(0.0, 5.0), 0.0, 1.0, 1); put(self, AirVent, vec2(3.0, -5.0), 0.0, 1.0, 1); for x in [-2.6f32, 2.6] { put(self, Chest, vec2(x, 1.0), x, 1.0, 1); } }
         let far = half - 5.0;
         for (kind, n) in sea {
-            let (mut left, mut tries) = (n * much, 0);
+            let (mut left, mut tries) = (n * much.min(4), 0);
             while left > 0 && tries < 1500 * much {
                 tries += 1;
                 let p = vec2(rng.range(-far, far), rng.range(-far, far));
@@ -480,7 +535,7 @@ impl Island {
                 left -= 1;
             }
         }
-        for _ in 0..330 * much {
+        for _ in 0..330 * much.min(4) {
             let p = vec2(rng.range(-far, far), rng.range(-far, far));
             let h = self.local(p);
             if h > -1.6 || h < -14.0 || self.props.iter().any(|q| q.kind == Wreck && q.pos.xz().distance(p) < 4.0) { continue; }
@@ -508,10 +563,12 @@ impl Island {
             Biome::Highmeadow => &[Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Mirehorn, Mirehorn, Mirehorn, Stiltback, Stiltback, Stiltback, Stiltback, Glowslug, Glowslug, Crab, Crab, Crab, Crab, Sailback, Sailback],
             Biome::Redmesa => &[Sailback, Sailback, Sailback, Sailback, Sandmaw, Sandmaw, Sandmaw, Cinderback, Cinderback, Cinderback, Stiltback, Stiltback, Stiltback, Hopper, Hopper, Hopper, Crab, Crab, Crab],
             Biome::Crescent => &[Crab, Crab, Crab, Crab, Crab, Crab, Hopper, Hopper, Hopper, Hopper, Stiltback, Stiltback, Mirehorn, Mirehorn, Glowslug, Glowslug, Glowslug, Sailback, Sailback],
+            Biome::Heartland => &[Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Hopper, Mirehorn, Mirehorn, Mirehorn, Mirehorn, Mirehorn, Stiltback, Stiltback, Stiltback, Stiltback, Stiltback, Stiltback, Glowslug, Glowslug, Glowslug, Crab, Crab, Crab, Crab, Crab, Sailback, Sailback, Sailback, Cinderback, Cinderback],
+            Biome::Sunlands => &[Sandmaw, Sandmaw, Sandmaw, Sandmaw, Sailback, Sailback, Sailback, Sailback, Sailback, Cinderback, Cinderback, Cinderback, Hopper, Hopper, Hopper, Hopper, Hopper, Stiltback, Stiltback, Stiltback, Stiltback, Stiltback, Crab, Crab, Crab, Crab, Crab, Crab],
         };
         for _ in 0..400 * much {
             let Some(&kind) = herd.get(self.beasts.len()) else { break };
-            let wide = if self.biome.big() { 88.0 } else if matches!(self.biome, Biome::Ring | Biome::Ribs | Biome::Shoals | Biome::Bluehole) { 42.0 } else { 26.0 };
+            let wide = if self.biome.vast() { 165.0 } else if self.biome.big() { 88.0 } else if matches!(self.biome, Biome::Ring | Biome::Ribs | Biome::Shoals | Biome::Bluehole) { 42.0 } else { 26.0 };
             let p = vec2(rng.range(-wide, wide), rng.range(-wide, wide));
             if self.local(p) > 0.8 && self.normal(p).y > 0.85 && p.distance(top) > 5.0 {
                 self.beasts.push(Beast::new(kind, p, 0.0));
@@ -520,7 +577,7 @@ impl Island {
     }
     /// Hunters in the water round the island.
     fn stock_sea(&mut self, rng: &mut Rng) {
-        let n = match self.biome { Biome::Bellgrove | Biome::Moorage => 1, Biome::Bluehole => 4, Biome::Howl => 3, b if b.big() => 5, _ => 2 };
+        let n = match self.biome { Biome::Bellgrove | Biome::Moorage => 1, Biome::Bluehole => 4, Biome::Howl => 3, b if b.vast() => 7, b if b.big() => 5, _ => 2 };
         for _ in 0..n * 60 {
             if self.beasts.iter().filter(|b| b.kind == Species::Needlejaw).count() >= n { break; }
             let p = Vec2::from_angle(rng.range(0.0, 6.28)) * rng.range(8.0, self.half - 8.0);
@@ -533,7 +590,7 @@ impl Island {
         (0..12).map(|k| { let a = k as f32 * 0.5236; pick(c + Vec2::from_angle(a) * if k % 2 == 0 { 1.15 } else { 0.6 }) }).chain([pick(c)]).fold((f32::MAX, f32::MIN), |b, h| (b.0.min(h), b.1.max(h)))
     }
     /// Something on this hex that has to be cleared away before anyone can build.
-    pub fn cluttered(&self, c: Vec2) -> bool { self.houses.iter().any(|h| h.at.xz().distance(c) < h.reach + 1.2) || self.props.iter().any(|p| p.hp > 0 && (p.kind.radius() > 0.0 || p.kind.label().is_some() || p.kind.rise() > 0.0) && p.pos.xz().distance(c) < 1.05 + p.kind.radius() * p.scale) }
+    pub fn cluttered(&self, c: Vec2) -> bool { self.houses.iter().any(|h| h.at.xz().distance(c) < h.reach + 1.2) || self.props.iter().any(|p| p.hp > 0 && (p.kind.radius() > 0.0 || p.kind.label().is_some() || p.kind.rise() > 0.0) && p.pos.xz().distance(c) < 1.05 + if p.kind == PropKind::TideGate { 2.6 } else { p.kind.radius() * p.scale }) }
     /// Digs the ground away where decks lie in it. Give every deck that has no other below.
     pub fn carve(&mut self, decks: Vec<(Vec2, f32)>) {
         if decks == self.decks { return; }
@@ -575,7 +632,7 @@ impl Island {
             let r = p.kind.radius() * p.scale;
             let leg = Vec2::from_angle(-p.rot) * 1.35 * p.scale;
             let ends = Vec2::from_angle(-p.rot) * 3.5;
-            let pair = if p.kind == PropKind::Wreck { [Some((c + ends, 0.9, p.pos.y)), Some((c - ends, 0.9, p.pos.y))] } else if p.kind == PropKind::Arch { [Some((c + leg, 0.45 * p.scale, p.pos.y)), Some((c - leg, 0.45 * p.scale, p.pos.y))] } else if p.kind == PropKind::Rib { let e = Vec2::from_angle(-p.rot) * 6.6 * p.scale; [Some((c + e, 0.8, p.pos.y)), Some((c - e, 0.8, p.pos.y))] } else if r > 0.0 { [Some((c, r, p.pos.y)), None] } else { [None, None] };
+            let pair = if p.kind == PropKind::Wreck { [Some((c + ends, 0.9, p.pos.y)), Some((c - ends, 0.9, p.pos.y))] } else if p.kind == PropKind::Arch { [Some((c + leg, 0.45 * p.scale, p.pos.y)), Some((c - leg, 0.45 * p.scale, p.pos.y))] } else if p.kind == PropKind::TideGate { let e = Vec2::from_angle(-p.rot) * crate::world::SPAN; [Some((c + e, 0.40, p.pos.y)), Some((c - e, 0.40, p.pos.y))] } else if p.kind == PropKind::Rib { let e = Vec2::from_angle(-p.rot) * 6.6 * p.scale; [Some((c + e, 0.8, p.pos.y)), Some((c - e, 0.8, p.pos.y))] } else if r > 0.0 { [Some((c, r, p.pos.y)), None] } else { [None, None] };
             pair.into_iter().flatten()
         })
     }
@@ -601,5 +658,42 @@ mod tests {
                 assert!(i.props.iter().any(|p| p.kind == PropKind::Chest && p.pos.y < -1.0), "no sunken capsule");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod vast_tests {
+    use super::*;
+    /// Where water at least 1.3 m deep and 9 m wide joins the open sea.
+    fn sailable(i: &Island) -> Vec<bool> {
+        let n = i.n;
+        let deep: Vec<bool> = (0..n * n).map(|k| { let (x, y) = ((k % n) as i32, (k / n) as i32); (0..12).all(|a| { let v = Vec2::from_angle(a as f32 * 0.5236) * 4.5 / CELL; let (x, y) = (x + v.x.round() as i32, y + v.y.round() as i32); x < 0 || y < 0 || x >= n as i32 || y >= n as i32 || i.h[y as usize * n + x as usize] < -1.3 }) && i.h[k] < -1.3 }).collect();
+        let mut ok = vec![false; n * n];
+        let mut q = vec![0usize];
+        ok[0] = true;
+        while let Some(k) = q.pop() { for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] { let (x, y) = ((k % n) as i32 + dx, (k / n) as i32 + dy); if x < 0 || y < 0 || x >= n as i32 || y >= n as i32 { continue; } let j = y as usize * n + x as usize; if deep[j] && !ok[j] { ok[j] = true; q.push(j); } } }
+        ok
+    }
+    #[test]
+    fn mainlands_are_wide_and_open_to_ships() {
+        let mut bad = 0;
+        for b in VAST { for seed in [3u32, 71, 9001, 123457, 88, 4242] {
+            let t = std::time::Instant::now();
+            let i = Island::new(1, seed, b, Vec2::ZERO);
+            let took = t.elapsed();
+            let land = i.h.iter().filter(|h| **h > 0.3).count() as f32 * CELL * CELL;
+            let ok = i.reachable();
+            let walk = (0..i.n * i.n).filter(|k| ok[*k] && i.h[*k] > 0.3).count() as f32 * CELL * CELL;
+            let top = i.h.iter().fold(0.0f32, |a, b| a.max(*b));
+            let rim = (0..i.n).flat_map(|k| [k, k * i.n, k + i.n * (i.n - 1), k * i.n + i.n - 1]).map(|k| i.h[k]).fold(f32::MIN, f32::max);
+            let level = (0..60 * 60).filter(|k| { let p = vec2((k % 60) as f32 - 30.0, (k / 60) as f32 - 30.0) * 5.6; let (lo, hi) = i.bed(p); lo > 0.6 && hi - lo < 0.5 }).count();
+            let sea = sailable(&i);
+            let inner = (0..i.n * i.n).filter(|k| sea[*k] && (vec2((k % i.n) as f32, (k / i.n) as f32) * CELL - i.half).length() < 45.0).count() as f32 * CELL * CELL;
+            println!("ok: {b:?} {seed}: land {land:.0} m2, walk {:.0}%, top {top:.0} m, stone {:.0} m, rim {rim:.1}, level {:.0}%, inner water {inner:.0} m2, houses {}, mines {}, props {}, beasts {}, {took:?}", 100.0 * walk / land, i.props[0].pos.y, level as f32 * 5.6 * 5.6 / land * 100.0, i.houses.len(), i.mouths.len(), i.props.len(), i.beasts.len());
+            if !(land > 62_000.0 && walk > land * 0.72 && rim < -9.0 && inner > 600.0 && i.houses.len() >= 7 && level > 300) { bad += 1; }
+        }}
+        let g = Island::new(1, 3, Biome::Highmeadow, Vec2::ZERO);
+        println!("ok: a great island has {:.0} m2", g.h.iter().filter(|h| **h > 0.3).count() as f32 * CELL * CELL);
+        assert_eq!(bad, 0);
     }
 }

@@ -426,11 +426,11 @@ pub fn raise(kind: Kind, biome: Biome, at: Vec3, rot: f32, seed: u32) -> House {
         Biome::Glasswaste | Biome::Shoals | Biome::Crescent => vec3(1.26, 1.08, 0.86), Biome::Saltcrown | Biome::Ribs => vec3(1.20, 1.16, 1.12), Biome::Sporefen => vec3(0.70, 0.78, 0.70),
         Biome::Observatory | Biome::Stair => vec3(1.12, 1.10, 1.02), _ => vec3(0.95, 0.95, 0.92),
     };
-    let ivy = match biome { Biome::Bellgrove | Biome::Highmeadow | Biome::Moorage => Some(Vec3::ONE), Biome::Sporefen => Some(vec3(0.7, 0.95, 1.1)), Biome::Observatory | Biome::Ring | Biome::Stair | Biome::Crescent => Some(vec3(1.15, 1.05, 0.75)), _ => None };
+    let ivy = match biome { Biome::Bellgrove | Biome::Highmeadow | Biome::Moorage | Biome::Heartland => Some(Vec3::ONE), Biome::Sporefen => Some(vec3(0.7, 0.95, 1.1)), Biome::Observatory | Biome::Ring | Biome::Stair | Biome::Crescent => Some(vec3(1.15, 1.05, 0.75)), _ => None };
     let mut rng = Rng(seed | 1);
     for _ in 0..3 { rng.next(); }
     let h = House { id: 0, kind, at, rot, reach: kind.reach(), bits: vec![], walls: vec![], slabs: vec![], posts: vec![], desk: (Vec3::ZERO, 0.0), chest: None, lamps: vec![], ways: vec![] };
-    Mason { h, rng, stone, ivy, thatch: matches!(biome, Biome::Bellgrove | Biome::Sporefen | Biome::Highmeadow | Biome::Crescent), grow: 1.0 }.build(kind)
+    Mason { h, rng, stone, ivy, thatch: matches!(biome, Biome::Bellgrove | Biome::Sporefen | Biome::Highmeadow | Biome::Crescent | Biome::Heartland), grow: 1.0 }.build(kind)
 }
 
 impl Island {
@@ -443,6 +443,7 @@ impl Island {
             Biome::Stair => &[Archive, LensHouse], Biome::Shelf => &[LensHouse, Watchtower], Biome::Ribs => &[SmeltHouse, Watchtower], Biome::Ring => &[BellHouse, TollHouse], Biome::Shoals => &[BoatShed], Biome::Moorage => &[TollHouse],
             Biome::Howl => &[], Biome::Bluehole => &[BoatShed],
             Biome::Highmeadow => &[Cottage, Mill, BellHouse, Watchtower, Cottage, TollHouse], Biome::Redmesa => &[SmeltHouse, TollHouse, LensHouse, Cottage, Watchtower, BellHouse], Biome::Crescent => &[BoatShed, Cottage, Glasshouse, TollHouse, Archive, Mill],
+            Biome::Heartland => &[Cottage, Mill, BellHouse, Watchtower, Cottage, TollHouse, Archive, Glasshouse, BoatShed, Cottage, SmeltHouse, LensHouse], Biome::Sunlands => &[SmeltHouse, TollHouse, LensHouse, Cottage, Archive, Watchtower, BellHouse, Glasshouse, Cottage, SmeltHouse, BoatShed, Mill],
         }
     }
     /// Raises the old buildings of this island. The same seed always gives the same ones.
@@ -451,7 +452,7 @@ impl Island {
         for _ in 0..4 { rng.next(); }
         let list = Self::homes_of(self.biome);
         if list.is_empty() { return; }
-        let many = if self.biome.big() { 6 } else if RELICS.contains(&self.biome) || matches!(self.biome, Biome::Moorage | Biome::Bluehole | Biome::Shoals) { 1 } else { 1 + (rng.f() < 0.7) as usize };
+        let many = if self.biome.vast() { 11 } else if self.biome.big() { 6 } else if RELICS.contains(&self.biome) || matches!(self.biome, Biome::Moorage | Biome::Bluehole | Biome::Shoals) { 1 } else { 1 + (rng.f() < 0.7) as usize };
         let first = if self.biome.big() { 0 } else { rng.idx(list.len()) };
         let wide = self.half - 8.0;
         for n in 0..list.len() {
@@ -473,7 +474,7 @@ impl Island {
                 if !(-0.35..1.45).contains(&near) || away > 1.2 || door(2.5) < 0.5 { continue; }
                 if self.dug.bites.iter().any(|b| b.span().1 > self.land(b.at().xz()) - 1.6 && b.at().xz().distance(p) < r + b.radius() + 0.5) { continue; }
                 let crowd: f32 = self.props.iter().filter(|q| q.pos.xz().distance(p) < r + 0.6).map(|q| if matches!(q.kind, PropKind::Arch | PropKind::Column | PropKind::Vein | PropKind::Chest) { 9.0 } else { q.kind.rise() * 0.12 + 0.2 }).sum();
-                let score = (hi - lo) * 1.4 + near.abs() * 0.8 + crowd * 0.5 + p.length() / self.half * 0.6;
+                let score = (hi - lo) * 1.4 + near.abs() * 0.8 + crowd * 0.5 + if self.biome.vast() { self.houses.iter().map(|b| 1.0 - b.at.xz().distance(p) / 85.0).fold(0.0, f32::max) * 3.0 } else { p.length() / self.half * 0.6 };
                 if best.is_none_or(|b| score < b.0) { best = Some((score, p.extend(hi + 0.06).xzy(), rot)); }
             }
             let Some((_, at, rot)) = best else { continue };

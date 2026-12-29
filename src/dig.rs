@@ -432,12 +432,12 @@ impl Island {
         let share: [f32; 7] = match self.biome {
             Biome::Emberfell | Biome::Howl => [18.0, 18.0, 20.0, 8.0, 6.0, 26.0, 4.0],
             Biome::Frostmere | Biome::Shelf => [14.0, 22.0, 14.0, 26.0, 8.0, 2.0, 14.0],
-            Biome::Redmesa => [28.0, 34.0, 20.0, 6.0, 4.0, 6.0, 2.0],
+            Biome::Redmesa | Biome::Sunlands => [28.0, 34.0, 20.0, 6.0, 4.0, 6.0, 2.0],
             Biome::Glasswaste => [16.0, 22.0, 16.0, 10.0, 8.0, 6.0, 22.0],
             Biome::Observatory | Biome::Stair => [18.0, 22.0, 16.0, 16.0, 16.0, 4.0, 8.0],
             _ => [24.0, 28.0, 24.0, 9.0, 6.0, 5.0, 4.0],
         };
-        let (count, wide) = if self.biome.big() { (190, 92.0) } else { (46, 40.0) };
+        let (count, wide) = if self.biome.vast() { (640, 172.0) } else if self.biome.big() { (190, 92.0) } else { (46, 40.0) };
         for _ in 0..count {
             let Some(p) = (0..14).map(|_| vec2(rng.range(-wide, wide), rng.range(-wide, wide))).find(|p| self.land(*p) > 0.9) else { continue };
             let mut roll = rng.f() * share.iter().sum::<f32>();
@@ -467,10 +467,11 @@ impl Island {
         let cave = matches!(self.biome, Biome::Sporefen | Biome::Ring | Biome::Crescent | Biome::Frostmere);
         let ok = self.reachable();
         let n = self.n;
-        for turn in 0..if self.biome.big() { 3 } else { 1 } {
-            let cave = if self.biome == Biome::Crescent { turn != 1 } else { cave };
+        for turn in 0..if self.biome.vast() { 5 } else if self.biome.big() { 3 } else { 1 } {
+            let cave = if self.biome == Biome::Crescent { turn != 1 } else if self.biome.vast() { turn % 2 == 1 } else { cave };
             let mut best: (f32, Option<(Vec2, f32, f32)>) = (f32::MAX, None);
-            for y in (8..n - 8).step_by(3) { for x in (8..n - 8).step_by(3) {
+            let hop = if self.biome.vast() { 7 } else { 3 };
+            for y in (8..n - 8).step_by(hop) { for x in (8..n - 8).step_by(hop) {
                 let h = self.h[y * n + x];
                 if !ok[y * n + x] || !(0.9..9.0).contains(&h) { continue; }
                 let p = vec2(x as f32, y as f32) * CELL - self.half;
