@@ -488,7 +488,8 @@ mod tests {
         run(&mut w, 1.5, &Input { mz: 1.0, ..Default::default() });
         assert!(w.pos.xz().distance(w.spot(0, 0, l)) > 0.6, "walked through it");
         // Turned where it stands, copied, then moved without loss.
-        w.pos = vec3(3.0, 0.0, 0.0);
+        println!("ok: walked round it to {}, swimming {}", w.pos, w.swimming);
+        (w.pos, w.swimming, w.vel, w.eye_y) = (vec3(3.0, 0.0, 0.0), false, Vec3::ZERO, EYE);
         hand(&mut w, Piece::Dismantle);
         assert_eq!(w.turnable(), Some(Target::Tile((0, 0, l))));
         w.turn_placed(false, 3);

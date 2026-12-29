@@ -1121,6 +1121,17 @@ impl World {
     }
     /// Ground height in raft space.
     pub fn ground(&self, p: Vec2) -> f32 { self.isle.as_ref().map_or(-20.0, |i| i.height(p)) - DECK_Y }
+    /// Puts the player down where there is room to walk, near the lantern and looking over the bow if possible.
+    pub fn put_down(&mut self) {
+        let free = |p: Vec2| self.floor_in(false, p, 0.3).is_some_and(|f| f.abs() < 0.1) && self.blocked(p, 0.0).distance(p) < 0.01;
+        let best = self.tiles.keys().filter(|k| k.2 == 0).flat_map(|k| { let c = center(k.0, k.1); [c, c + vec2(0.45, 0.0), c - vec2(0.45, 0.0), c + vec2(0.0, 0.45), c - vec2(0.0, 0.45)] }).filter(|p| free(*p))
+            .map(|p| {
+                let room: f32 = (0..8).map(|k| { let d = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 8.0); (1..=5).take_while(|n| free(p + d * *n as f32 * 0.3)).count() as f32 * if k == 6 { 3.0 } else { 1.0 } }).sum();
+                (room - p.length() * 2.0, p)
+            }).max_by(|a, b| a.0.total_cmp(&b.0)).map(|b| b.1);
+        let p = best.unwrap_or(vec2(0.0, -0.92));
+        (self.pos, self.vel, self.eye_y) = (vec3(p.x, 0.0, p.y), Vec3::ZERO, EYE);
+    }
     fn blocked(&self, p: Vec2, y: f32) -> Vec2 {
         const PR: f32 = 0.30;
         let mut p = p;
@@ -1974,7 +1985,15 @@ impl World {
         self.vel.x = h.x;
         self.vel.z = h.y;
         let from = self.pos.xz();
-        let to = self.blocked(from + h * dt, self.pos.y);
+        let mut to = self.blocked(from + h * dt, self.pos.y);
+        // Head on into a post or a wheel: goes round it. A wall gives no way forward to either side, so it still stops one.
+        let ahead = h.normalize_or_zero();
+        if !self.swimming && wish.length() > 0.3 && (to - from).dot(ahead) < h.length() * dt * 0.35 {
+            let turn = |v: Vec2, a: f32| Vec2::from_angle(a).rotate(v);
+            let way = [0.6f32, -0.6, 1.0, -1.0, 1.3, -1.3].into_iter().map(|a| { let t = self.blocked(from + turn(ahead, a) * 0.35, self.pos.y); (a, (t - from).dot(ahead), t) })
+                .filter(|(_, d, t)| *d > 0.05 && (self.ashore || self.floor_at(*t, self.pos.y + 0.55).is_some())).max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((a, ..)) = way { to = self.blocked(from + turn(h, a) * dt, self.pos.y); }
+        }
         // Only a swimmer at the surface can haul out onto the deck.
         let step = if self.swimming && self.pos.y > SWIM_Y - 0.35 { 2.2 } else { 0.55 };
         self.moved += to.distance(from);
@@ -2583,7 +2602,7 @@ impl World {
         self.anchored = self.isle.as_ref().is_some_and(|i| i.pos.length() < i.half + 15.0);
         self.float_free();
         // Deck (0,1) may be gone, so find somewhere to stand.
-        self.pos = vec3(0.0, 0.0, -0.92);
+        self.put_down();
         self.rev += 1;
         true
     }
@@ -2636,7 +2655,7 @@ mod tests {
         w.pos.z = 1.9;
         run(&mut w, 2.0, &Input { mz: -1.0, ..Default::default() });
         assert!(w.swimming, "pos {:?}", w.pos);
-        run(&mut w, 7.0, &Input { mz: 1.0, ..Default::default() });
+        for _ in 0..14 { run(&mut w, 0.5, &Input { mz: 1.0, ..Default::default() }); if !w.swimming { break; } }
         assert!(!w.swimming && w.grounded, "pos {:?}", w.pos);
     }
     #[test]
@@ -3316,5 +3335,50 @@ mod tests {
         (w.yaw, w.pitch, w.tool, w.kit[CUTTER]) = (0.0, -0.8, 3, 1);
         for _ in 0..400 { w.pos = vec3(0.0, -28.0, 1.6); w.step(DT, &Input { action: true, ..Default::default() }); }
         assert!(w.vigor >= v - 0.1 && w.vaults == 1 && w.pearls >= 4, "{} {} {}", w.vigor, w.vaults, w.pearls);
+    }
+}
+
+#[cfg(test)]
+mod walking {
+    use super::*;
+    const DT: f32 = 1.0 / 60.0;
+    /// From where the game puts somebody down, a push of the stick any way must get them off the spot.
+    #[test]
+    fn nobody_starts_stuck() {
+        let far = |w: &World, mx: f32, mz: f32| { let mut w = World::new(w.seed); w.rules.danger = 0; w.put_down(); let a = w.pos.xz(); let mut most = 0.0f32; for _ in 0..90 { w.step(DT, &Input { mx, mz, ..Input::default() }); w.salvage.clear(); w.rays.clear(); most = most.max(w.pos.xz().distance(a)); } most };
+        let w = World::new(7);
+        for (x, z) in [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.7, 0.7), (-0.7, 0.7)] { let d = far(&w, x, z); println!("ok: {x} {z}: {d:.2} m"); assert!(d > 1.2, "{x} {z}: {d}"); }
+    }
+    /// Head on into the wheel or the lantern one goes round; straight into a wall one stops.
+    #[test]
+    fn round_things_are_walked_around_and_walls_are_not() {
+        let push = Input { mz: 1.0, ..Input::default() };
+        let mut w = World::new(7);
+        w.isle = None; w.fixed = true; w.stacks.clear();
+        (w.pos, w.yaw) = (vec3(0.0, 0.0, -0.92), 0.0);
+        for _ in 0..90 { w.step(DT, &push); w.salvage.clear(); }
+        println!("ok: past the wheel to {}", w.pos);
+        assert!(w.pos.z < -1.9);
+        for t in w.tiles.values_mut() { if t.item != Item::Heart { t.item = Item::None; } }
+        let e = edge_key(0, 1, 0, 1);
+        w.edges.insert(e, EdgeKind::Wall);
+        let (m, n) = (w.edge_at(&e), w.edge_out(&e));
+        let at = m - n * 0.6;
+        (w.pos, w.yaw, w.vel, w.swimming) = (vec3(at.x, 0.0, at.y), (-n.x).atan2(-n.y), Vec3::ZERO, false);
+        for _ in 0..90 { w.step(DT, &push); w.salvage.clear(); }
+        println!("ok: wall holds, slid {:.2}", w.pos.xz().distance(at));
+        assert!(w.pos.xz().distance(at) < 0.5);
+    }
+    /// Whatever stands in the middle of an old raft, a loaded game leaves room to walk.
+    #[test]
+    fn a_loaded_raft_leaves_room_to_walk() {
+        let mut w = World::new(7);
+        for s in 0..6 { w.edges.insert(edge_key(0, 0, 0, s), EdgeKind::Wall); }
+        let s = w.save();
+        let mut w = World::new(9);
+        assert!(w.load(&s));
+        println!("ok: put down at {}", w.pos);
+        assert!(w.pos.xz().length() > 1.0 && w.floor_at(w.pos.xz(), 0.5).is_some());
+        assert!(w.blocked(w.pos.xz(), 0.0).distance(w.pos.xz()) < 0.01);
     }
 }

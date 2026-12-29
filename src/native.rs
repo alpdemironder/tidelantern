@@ -228,11 +228,11 @@ pub fn frame() {
         if a.game.renderer().is_none() || !a.err.is_empty() { return; }
         if std::mem::take(&mut a.stale) { if let Some(r) = a.game.renderer() { r.forget(); } }
         if let Some(m) = a.body.take() { if let Some(r) = a.game.renderer() { r.set_human(0, &m); } }
-        if a.alive.is_some_and(|t| now.duration_since(t) < Duration::from_millis(300)) {
+        if a.alive.is_some_and(|t| now.duration_since(t) < Duration::from_millis(1500)) {
             // A press shorter than a frame still counts once.
             let (r, t) = (&a.raw, &a.tap);
             a.game.input(r.mx, r.mz, r.jump || t.jump, r.action || t.action, r.interact || t.interact, r.sprint);
-            a.game.step(dt.min(0.1));
+            a.game.step(dt.min(0.2));
             if a.game.stepped() { a.tap = Input::default(); }
         }
         a.game.draw();

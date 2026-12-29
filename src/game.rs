@@ -29,10 +29,12 @@ impl Game {
 impl Game {
     /// A game with nothing to draw on yet.
     pub fn bare(seed: u32) -> Game {
-        Game { w: World::new(crate::util::Rng(seed | 1).next()), r: None, input: Input::default(), orbit: None, studio: None, shoulder: false, me: human::DEFAULT, acc: 0.0, moved: false, size: (1, 1), home: None, crew: vec![], looks: vec![String::new(); 5], house_seen: String::new(), taste: (1.0, 1.0, 3), tags: vec![] }
+        let mut w = World::new(crate::util::Rng(seed | 1).next());
+        w.put_down();
+        Game { w, r: None, input: Input::default(), orbit: None, studio: None, shoulder: false, me: human::DEFAULT, acc: 0.0, moved: false, size: (1, 1), home: None, crew: vec![], looks: vec![String::new(); 5], house_seen: String::new(), taste: (1.0, 1.0, 3), tags: vec![] }
     }
     /// Starts a new world on the same screen. The renderer must then `forget` the old one.
-    pub fn restart(&mut self, seed: u32) { self.home = None; self.w = World::new(crate::util::Rng(seed | 1).next()); self.acc = 0.0; self.orbit = None; self.studio = None; self.input = Input::default(); }
+    pub fn restart(&mut self, seed: u32) { self.home = None; self.w = World::new(crate::util::Rng(seed | 1).next()); self.w.put_down(); self.acc = 0.0; self.orbit = None; self.studio = None; self.input = Input::default(); }
     pub fn set_renderer(&mut self, r: Option<Renderer>) { self.r = r; self.looks = vec![String::new(); 5]; }
     pub fn wear(&mut self, p: &[f32]) { self.me = human::clean(p); self.show_me(); }
     fn show_me(&mut self) { if self.w.net.role != Role::Solo { let (n, l) = (self.w.net.name.clone(), human::pack(&self.me)); if l != self.w.net.look { self.w.introduce(&n, &l); } } }
