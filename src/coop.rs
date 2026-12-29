@@ -38,7 +38,7 @@ keeper! {
     pos: Vec3, vel: Vec3, eye_y: f32, yaw: f32, pitch: f32, swimming: bool, grounded: bool, bob: f32, vigor: f32, water: f32, food: f32,
     pack: Bag, kit: [u8; KIT], chest: Option<Key>, arm: usize, wind_up: f32, ammo: u8, tired: f32, blows: u8, moves: Moves, faced: f32, crushed: f32, full_told: f32,
     tool: usize, piece: usize, turn: u8, tether: Tether, head: Vec3, head_vel: Vec3, swing: f32, hurt: f32, glaze: u8, fold: u8, free: bool, helm: bool, trading: bool,
-    ashore: bool, breath: f32, gear: u8, sprint: f32, undo: Vec<Vec<(Target, Piece)>>, repeat: f32, stride: f32, prev: Input, moved: f32, shots: u32, who: u8,
+    ashore: bool, breath: f32, gear: u8, sprint: f32, undo: Vec<Vec<(Target, Piece)>>, repeat: f32, stride: f32, prev: Input, moved: f32, shots: u32, who: u8, boat: u8, seat: u8,
 }
 /// What a friend left in their bunk.
 #[derive(Clone, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ pub struct Mate {
     pub look: String,
     pub body: Keeper,
     pub shown: Shown,
-    input: Input,
+    pub(super) input: Input,
     taps: [u8; 2],
     owed: [u8; 2],
     ack: u32,
@@ -69,12 +69,12 @@ pub struct Mate {
 }
 /// Where somebody is, for whatever has to mind everyone at once.
 #[derive(Clone)]
-pub struct Folk { pub who: u8, pub pos: Vec3, pub ashore: bool, pub swims: bool, pub helm: bool }
+pub struct Folk { pub who: u8, pub pos: Vec3, pub ashore: bool, pub swims: bool, pub helm: bool, pub boat: u8, pub seat: u8 }
 
 /// A thing done from a menu. A guest's are sent to the host.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[repr(u8)]
-pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn, Lift, Road, Base, Name }
+pub enum Act { Craft = 1, Shift, Send, Stow, Tidy, Toss, Use, Shut, Undo, Anchor, Eat, Drink, Trade, Mark, Turn, Lift, Road, Base, Name, Ship }
 
 #[derive(Default)]
 pub struct Net {
@@ -233,12 +233,12 @@ impl World {
     pub(super) fn muster(&mut self) {
         self.net.folk.clear();
         if self.net.role != Role::Host { return; }
-        self.net.folk.push(Folk { who: self.who, pos: self.pos, ashore: self.ashore, swims: self.swimming, helm: self.helm });
-        for m in &self.net.mates { let b = &m.body; self.net.folk.push(Folk { who: b.who, pos: b.pos, ashore: b.ashore, swims: b.swimming, helm: b.helm }); }
+        self.net.folk.push(Folk { who: self.who, pos: self.pos, ashore: self.ashore, swims: self.swimming, helm: self.helm, boat: self.boat, seat: self.seat });
+        for m in &self.net.mates { let b = &m.body; self.net.folk.push(Folk { who: b.who, pos: b.pos, ashore: b.ashore, swims: b.swimming, helm: b.helm, boat: b.boat, seat: b.seat }); }
     }
     fn others(&self) -> impl Iterator<Item = &Folk> { self.net.folk.iter().filter(|f| f.who != self.who) }
     /// Nobody is standing on the raft.
-    pub(super) fn deserted(&self) -> bool { (self.ashore || self.swimming) && self.others().all(|f| f.ashore || f.swims) }
+    pub(super) fn deserted(&self) -> bool { (self.ashore || self.swimming || self.boat != 0) && self.others().all(|f| f.ashore || f.swims || f.boat != 0) }
     pub(super) fn anyone_out(&self) -> bool { self.ashore || self.swimming || self.others().any(|f| f.ashore || f.swims) }
     /// The swimmer nearest to a place.
     pub(super) fn swimmer(&self, to: Vec2) -> Option<(u8, Vec2)> {
@@ -288,6 +288,7 @@ impl World {
             Act::Road => self.call_road((a[0], a[1])),
             Act::Base => self.tend_base(a[0]),
             Act::Name => self.name_base(a),
+            Act::Ship => self.shipwright(a[0], a[1]),
         }
     }
     /// How this world is played. Only its owner can change it.
@@ -391,10 +392,11 @@ impl World {
         for m in &mut mates {
             let raft = self.rev;
             m.body.swap(self);
+            self.sit();
             let (pos, was) = (self.pos, (self.chest, self.pack.clone(), self.kit, self.gear));
             self.swing = (self.swing - dt * 2.6).max(0.0);
             self.hurt = (self.hurt - dt * 1.4).max(0.0);
-            self.eye_y = self.pos.y + EYE;
+            if self.boat == 0 { self.eye_y = self.pos.y + EYE; }
             self.full_told -= dt;
             for (who, b) in &hits { if *who == self.who { self.wound(*b); } }
             if self.helm && (m.input.jump || self.swimming || self.ashore || !self.has(Item::Helm)) { self.helm = false; }
@@ -508,6 +510,7 @@ impl World {
         s.camps.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
         s.mined.retain(|c| self.isle.as_ref().is_some_and(|i| i.cell == c.0));
         s.bases.retain(|b| self.has_stone(b.0));
+        s.boats.clear();
         for (_, c) in &mut s.camps { c.seen = 0.0; }
         for (_, t) in s.tiles.iter_mut().chain(s.camps.iter_mut().flat_map(|c| &mut c.1.tiles)) { t.hp = t.hp.ceil(); t.grow = (t.grow * 20.0).floor() / 20.0; }
         let crew: Vec<Value> = std::iter::once(json!([0, 0, self.net.name, self.net.look, null, self.kit, 0, 0]))
@@ -545,9 +548,11 @@ impl World {
         };
         p.b(1 + self.net.mates.len() as u8);
         row(&mut p, me, [self.swimming, self.grounded, self.ashore, self.helm, self.trading], [self.tool, self.arm], [self.swing, self.wind_up, 0.0, 0.0, 0.0, 0.0, 0.0], 0, None, 0);
+        p.b(self.boat << 3 | self.seat);
         for m in &self.net.mates {
             let b = &m.body;
             row(&mut p, (b.who, b.pos, b.vel, b.yaw, b.pitch, b.tether, b.head), [b.swimming, b.grounded, b.ashore, b.helm, b.trading], [b.tool, b.arm], [b.swing, b.wind_up, b.vigor, b.water, b.food, b.breath, b.hurt], b.ammo, b.chest, m.warp);
+            p.b(b.boat << 3 | b.seat);
         }
         let near: Vec<&Salvage> = self.salvage.iter().take(60).collect();
         p.b(near.len() as u8);
@@ -575,6 +580,7 @@ impl World {
         for b in self.bolts.iter().take(4) { p.v(b.from); p.v(b.to); p.u(b.t, 1.0); }
         p.b(self.kegs.len().min(4) as u8);
         for k in self.kegs.iter().take(4) { p.v(k.pos); p.u(k.left, FUSE); }
+        self.pen_boats(&mut p);
         to64(&p.0)
     }
     /// What to publish now, as a JSON object of at most 4 kB. Call about ten times a second.
@@ -622,7 +628,7 @@ impl World {
                 let mut room = 700usize;
                 let ev: Vec<Value> = self.net.events.iter().take_while(|e| { let l = e.2.len() + e.3.len() + 20; let ok = room >= l; room = room.saturating_sub(l); ok }).map(|e| json!([e.0, e.1, e.2, e.3])).collect();
                 let fast = self.fast();
-                json!({ "h": 3, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
+                json!({ "h": 4, "n": self.net.name, "k": self.net.mates.len(), "f": fast, "s": [self.net.blob.0, at, n, part], "e": ev }).to_string()
             }
         }
     }
@@ -630,10 +636,10 @@ impl World {
     pub fn hear(&mut self, peer: &str, message: &str) {
         if message.len() > 16384 { return; }
         let Ok(v) = serde_json::from_str::<Value>(message) else { return };
-        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 3 { self.hear_host(&v) } else if v["h"].is_u64() && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
+        match self.net.role { Role::Host => if v["h"].is_null() { self.hear_guest(peer, &v) }, Role::Guest => if v["h"] == 4 { self.hear_host(&v) } else if v["h"].is_u64() && !self.net.ready && self.net.frame % 90 == 9 { self.event("deny", "Your friend plays an older version") }, Role::Solo => {} }
     }
 }
-const ACTS: [Act; 19] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift, Act::Road, Act::Base, Act::Name];
+const ACTS: [Act; 20] = [Act::Craft, Act::Shift, Act::Send, Act::Stow, Act::Tidy, Act::Toss, Act::Use, Act::Shut, Act::Undo, Act::Anchor, Act::Eat, Act::Drink, Act::Trade, Act::Mark, Act::Turn, Act::Lift, Act::Road, Act::Base, Act::Name, Act::Ship];
 const SPECIES: [Species; 9] = [Species::Crab, Species::Cinderback, Species::Hopper, Species::Stiltback, Species::Mirehorn, Species::Sailback, Species::Glowslug, Species::Sandmaw, Species::Needlejaw];
 
 // ---- a guest --------------------------------------------------------------------
@@ -667,7 +673,9 @@ impl World {
             i.pos = spin(i.at - self.place, -self.course);
         }
         let hands = Input { mx: 0.0, mz: 0.0, jump: false, sprint: false, ..input.clone() };
-        self.step_player(dt, if self.helm { &hands } else { input });
+        if self.boat == 0 { self.step_player(dt, if self.helm { &hands } else { input }); }
+        self.glide_boats(dt);
+        self.ride(dt);
         self.gesture(dt, input);
         for (k, (now, was)) in [(input.action, self.prev.action), (input.interact, self.prev.interact)].into_iter().enumerate() { if now && !was { self.net.taps[k] = self.net.taps[k].wrapping_add(1); } }
         self.net.held_input = input.clone();
@@ -702,6 +710,40 @@ impl World {
         if self.tool != 2 { self.step_tool(dt, i); } else { self.wind_up = 0.0; if i.action && !self.prev.action { self.swing = 1.0; } }
         self.shots_out.truncate(shots);
         (self.salvage, self.isle, self.rays, self.pack) = (salvage, isle, rays, pack);
+    }
+    /// Boats that lie within sight and the ship that passes.
+    fn pen_boats(&self, p: &mut Pen) {
+        let near: Vec<&Boat> = self.boats.iter().filter(|b| b.berth.is_some() || b.at.distance(self.place) < 300.0).take(FLEET).collect();
+        p.b(near.len() as u8);
+        for b in near {
+            p.b(b.id << 3 | b.hull as u8 | (b.berth.is_some() as u8) << 2);
+            let (at, yaw) = b.berth.unwrap_or((b.at - self.place, b.yaw));
+            p.c(at.x); p.c(at.y); p.a(yaw); p.c(b.y); p.c(b.v); p.u(b.rudder + 1.0, 2.0); p.u(b.fuel, TANK);
+        }
+        let Some(s) = self.passer.filter(|s| s.at.distance(self.place) < 300.0) else { p.b(0); return };
+        p.b(1 + s.sort as u8);
+        let at = s.at - self.place;
+        p.c(at.x); p.c(at.y); p.a(s.yaw); p.c(s.y); p.b(s.calls); p.u(s.flash, 1.0); p.flags(&[s.left > 0.0, s.told]);
+    }
+    fn read_boats(&mut self, e: &mut Eye, place: Vec2) {
+        let old = std::mem::take(&mut self.boats);
+        for _ in 0..e.b().min(FLEET as u8) {
+            let k = e.b();
+            let (at, yaw, y, v, rudder, fuel) = (vec2(e.c(), e.c()), e.a(), e.c(), e.c(), e.u(2.0) - 1.0, e.u(TANK));
+            let (id, tied) = (k >> 3, k >> 2 & 1 == 1);
+            let mut b = Boat { id, hull: MAKES[(k & 3) as usize].hull, at: place + at, yaw, y, v, rudder, fuel, berth: tied.then_some((at, yaw)), goal: (place + at, yaw, y) };
+            if tied { b.at = place + spin(at, self.course); b.yaw = wrap(yaw + self.course); }
+            else if let Some(o) = old.iter().find(|o| o.id == id && o.at.distance(b.at) < 9.0) { (b.at, b.yaw, b.y) = (o.at, o.yaw, o.y); }
+            self.boats.push(b);
+        }
+        let k = e.b();
+        let old = self.passer.take();
+        if (1..=3).contains(&k) && !e.1 {
+            let (at, yaw, y, calls, flash, f) = (place + vec2(e.c(), e.c()), e.a(), e.c(), e.b(), e.u(1.0), e.flags());
+            let sort = [Sort::Derelict, Sort::Pilgrims, Sort::Wreckers][k as usize - 1];
+            let from = old.filter(|o| o.sort == sort && o.at.distance(at) < 20.0).map_or((at, yaw), |o| (o.at, o.yaw));
+            self.passer = Some(Passer { sort, at: from.0, yaw: from.1, v: 0.0, y, calls, hp: 1.0, flash, left: if f[0] { 1.0 } else { 0.0 }, next: 9.0, told: f[1], goal: (at, yaw) });
+        }
     }
     fn hear_host(&mut self, v: &Value) {
         self.net.heard = self.clock;
@@ -829,11 +871,13 @@ impl World {
             let ammo = e.b();
             let c = [e.h() as i16 as i32, e.h() as i16 as i32, e.h() as i16 as i32];
             let warp = e.b();
+            let ride = e.b();
             if e.1 { return; }
             if who == self.who {
                 [self.vigor, self.water, self.food, self.breath] = [m[2], m[3], m[4], m[5]];
                 self.hurt = self.hurt.max(m[6]);
                 (self.helm, self.trading, self.ammo) = (helm, trading, ammo);
+                (self.boat, self.seat) = (ride >> 3, ride & 7);
                 self.chest = (c[0] != 99).then_some((c[0], c[1], c[2]));
                 if warp != self.net.warp {
                     self.net.warp = warp;
@@ -848,6 +892,7 @@ impl World {
                 (b.pos, b.vel, b.yaw, b.pitch, b.swimming, b.grounded, b.ashore, b.helm) = (pos, vel, yaw, pitch, swims, grounded, ashore, helm);
                 (b.tool, b.arm, b.tether, b.head) = ((hands / 4).min(4) as usize, (hands % 4).min(2) as usize, tether, head);
                 (b.swing, b.wind_up) = (b.swing.max(m[0]), m[1]);
+                (b.boat, b.seat) = (ride >> 3, ride & 7);
             }
         }
         // Drifting things keep their place where they already were, so they do not jump.
@@ -903,6 +948,7 @@ impl World {
         self.shots_out = (0..e.b().min(12)).map(|_| Shot { pos: e.v(), vel: e.v(), kind: e.b() % 3, left: 1.0 }).collect();
         self.bolts = (0..e.b().min(8)).map(|_| Bolt { from: e.v(), to: e.v(), t: e.u(1.0) }).collect();
         self.kegs = (0..e.b().min(8)).map(|_| Keg { pos: e.v(), left: e.u(FUSE), by: 0 }).collect();
+        self.read_boats(&mut e, place);
     }
 }
 

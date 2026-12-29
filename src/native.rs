@@ -137,6 +137,8 @@ impl App {
             "anchor" => g.anchor(),
             "set_mark" => g.set_mark(f(0) as i32, f(1) as i32),
             "trade" => g.trade(f(0) as usize),
+            "ships" => return json!(g.ships()).to_string(),
+            "order_boat" => g.order_boat(f(0) as i32, f(1) as i32),
             "roads" => return json!(g.roads()).to_string(),
             "base" => return json!(g.base()).to_string(),
             "travel" => g.travel(f(0) as i32, f(1) as i32),

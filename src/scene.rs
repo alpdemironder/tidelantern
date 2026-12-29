@@ -305,6 +305,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
             }
             Item::Chair => main.add(Id::Chair, m * rot_mat(tile.rot), paint),
             Item::Shelf => main.add(Id::Shelf, m * rot_mat(tile.rot), paint),
+            Item::SternLamp => { let f = flick(k.1 as f32 + 0.8); main.add(Id::SternLamp, m * rot_mat(tile.rot), Look { emi: f, ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 2.1, 0.0)), range: 12.0, col: AMBER * 9.0 * f }); }
             Item::LampPost => { let f = flick(k.1 as f32 + 0.5); main.add(Id::LampPost, m * rot_mat(tile.rot), Look { emi: f, ..PLAIN }); lights.push(Light { pos: m.transform_point3(vec3(0.0, 2.46, 0.0)), range: 11.0, col: AMBER * 9.0 * f }); }
             Item::FlowerBed => main.add(Id::FlowerBed, m * rot_mat(tile.rot), Look { anim: 1.0, phase: k.0 as f32, ..PLAIN }),
             Item::Fountain => {
@@ -676,6 +677,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     }
     for (n, c) in w.chips.iter().enumerate() { main.add(Id::Chip, Mat4::from_translation(out(c.pos) + Vec3::Y * DECK_Y) * Mat4::from_rotation_x(t * 7.0 + n as f32) * ry(n as f32) * Mat4::from_scale(Vec3::splat(c.size * (c.left * 3.0).min(1.0))), Look { tint: c.tint, ..PLAIN }); }
     let yaw = w.yaw + w.course;
+    if !studio { boats(w, &h, &pal, &mut main, &mut films, &mut lights); }
+    let craft = w.riding().filter(|_| !studio).map(|b| (hull_at(w, b, &h), b));
 
     // Camera rides the raft unless swimming.
     let spot = if w.swimming || w.ashore { let c = center(0, 1); vec3(c.x, 0.0, c.y) } else { w.pos };
@@ -697,6 +700,11 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         let mut e = w.eye();
         e.y += (w.bob).sin() * 0.028 * w.sway;
         let afloat = !w.swimming && !w.ashore;
+        if let Some((m, b)) = &craft {
+            // Leans with the hull, but only half as much, which is kinder to the stomach.
+            let lean = Quat::from_mat4(m) * Quat::from_rotation_y(-(w.lies(b).1 + w.course));
+            (1.20, m.transform_point3(seat_of(b, w.seat) + Vec3::Y * (w.eye_y - w.pos.y)), Quat::IDENTITY.slerp(lean, 0.5) * q)
+        } else {
         let e = if afloat { e } else { out(e) };
         if w.swimming {
             (1.20, vec3(e.x, e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y), e.z), q)
@@ -705,6 +713,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
         } else {
             let rq = Quat::from_mat4(&raft);
             (1.20, raft.transform_point3(e), rq * Quat::from_rotation_y(w.yaw) * Quat::from_rotation_x(w.pitch))
+        }
         }
     };
     let cam = if from == Cam::Shoulder {
@@ -725,6 +734,8 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     let size = Mat4::from_scale(Vec3::splat(crate::human::stature(me)));
     let model = if studio {
         raft * Mat4::from_translation(spot) * size
+    } else if let Some((m, b)) = &craft {
+        *m * Mat4::from_translation(seat_of(b, w.seat)) * ry(facing(b, w.yaw - w.lies(b).1) + std::f32::consts::PI) * size
     } else if w.swimming {
         let e = out(w.eye());
         let y = e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y);
@@ -781,7 +792,7 @@ pub fn build(w: &World, from: Cam, me: &crate::human::Params, crew: &[(u8, crate
     let clip = Mat4::perspective_rh(fov, aspect, 0.1, 1000.0) * view;
     let tags = heads.into_iter().filter_map(|(who, p)| { let c = clip * p.extend(1.0); (c.w > 0.2).then(|| (who, vec3(c.x / c.w, c.y / c.w, 0.0), p.distance(cam))) }).collect();
 
-    if from == Cam::Eyes && !w.swimming && !(w.helm && w.tether == Tether::Idle) {
+    if from == Cam::Eyes && !w.swimming && !((w.helm || w.boat != 0 && w.seat == 0 && w.tool == 0) && w.tether == Tether::Idle) {
         let sway = vec3((w.bob * 0.5).sin() * 0.008, (w.bob).cos().abs() * -0.010, 0.0);
         let narrow = (aspect / 1.5).clamp(0.45, 1.0);
         let base = world * Mat4::from_translation(sway + vec3(0.31 * narrow, -0.275, -0.62 - (1.0 - narrow) * 0.45)) * Mat4::from_scale(Vec3::splat(0.72));
@@ -925,18 +936,114 @@ fn in_hand(hold: Hold, kit: &[u8; crate::items::KIT]) -> (Option<Id>, Vec3) {
     }
 }
 /// A friend, standing where they were last seen.
+/// The way a rower faces: with the hull, and only the head and shoulders turn. Whoever stands turns altogether.
+fn facing(b: &Boat, a: f32) -> f32 { let a = (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI; if b.hull.make().stand { a } else { a.clamp(-0.5, 0.5) } }
+fn seat_of(b: &Boat, seat: u8) -> Vec3 { let s = b.hull.make().seats; s[(seat as usize).min(s.len() - 1)] }
+/// How far the hands are out with the oars.
+fn oar(b: &Boat, t: f32) -> f32 { if b.hull == Hull::Skiff { stroke(b, t) } else { 0.0 } }
+/// A hull on the waves: in the world's axes round the raft, bow to -z.
+fn hull_at(w: &World, b: &Boat, h: &impl Fn(f32, f32) -> f32) -> Mat4 {
+    let (at, yaw) = w.lies(b);
+    let m = b.hull.make();
+    riding_waves(w, at, yaw, m.long * 0.5, m.beam, b.y, h) * Mat4::from_rotation_z(b.rudder * b.v * if b.hull == Hull::Cutter { 0.030 } else { 0.016 }) * Mat4::from_rotation_x(0.010 * b.v.max(0.0) * (b.hull == Hull::Launch) as u8 as f32)
+}
+fn riding_waves(w: &World, at: Vec2, yaw: f32, half: f32, wide: f32, y: f32, h: &impl Fn(f32, f32) -> f32) -> Mat4 {
+    let (p, yaw) = (spin(at, w.course), yaw + w.course);
+    let (d, s) = (spin(vec2(0.0, -1.0), yaw) * half * 0.8, spin(Vec2::X, yaw) * wide);
+    let calm = smooth(-3.5, -0.2, y);
+    let g = |q: Vec2| h(q.x, q.y) * calm;
+    let (f, b, r, l) = (g(p + d), g(p - d), g(p + s), g(p - s));
+    t3(p.x, (f + b + r + l) * 0.25 + 0.04 + y, p.y) * ry(yaw) * Mat4::from_rotation_x((f - b).atan2(half * 1.6) * 0.85) * Mat4::from_rotation_z((r - l).atan2(wide * 2.0) * 0.5)
+}
+/// Boats, and the ship that passes.
+fn boats(w: &World, h: &impl Fn(f32, f32) -> f32, pal: &Palette, main: &mut Batch, films: &mut Batch, lights: &mut Vec<Light>) {
+    let t = w.clock;
+    let lamp = |lights: &mut Vec<Light>, p: Vec3, range: f32, col: Vec3| lights.push(Light { pos: p, range, col: col * (0.25 + pal.night) });
+    for b in &w.boats {
+        let m = hull_at(w, b, h);
+        let glow = Look { emi: 0.5 + 0.7 * pal.night, ..PLAIN };
+        let full = w.riders().iter().any(|r| r.1 == b.id);
+        match b.hull {
+            Hull::Skiff => {
+                main.add(Id::BoatSkiff, m, glow);
+                let (a, dip) = ((t * 3.4).sin(), (t * 3.4).cos());
+                let (go, turn) = ((b.v / 1.8).clamp(-1.0, 1.0), b.rudder);
+                for s in [-1.0f32, 1.0] {
+                    let pull = if full { (go.abs() + turn.abs()).min(1.0) } else { 0.0 };
+                    // Backing with one oar turns her.
+                    let way = if go.abs() > 0.25 || turn * s < 0.0 { 1.0 } else { -1.0 } * if go < -0.1 { -1.0 } else { 1.0 };
+                    let o = vec3(crate::ships::OAR.x * s, crate::ships::OAR.y, crate::ships::OAR.z);
+                    let m = m * Mat4::from_translation(o) * if s < 0.0 { ry(std::f32::consts::PI) } else { Mat4::IDENTITY };
+                    let m = if full { m * ry(s * a * 0.55 * pull) * Mat4::from_rotation_z(-0.30 + 0.16 * dip * pull * way - 0.05 * pull) } else { m * ry(-s * 1.35) * Mat4::from_rotation_z(0.05) };
+                    main.add(Id::BoatOar, m, PLAIN);
+                }
+                lamp(lights, m.transform_point3(vec3(0.0, 0.95, -1.60)), 7.0, AMBER_LAMP * 4.0);
+            }
+            Hull::Cutter => {
+                main.add(Id::BoatCutter, m, glow);
+                // The boom swings to the side the wind blows to; a cutter at rest has it amidships.
+                let wind = spin(WIND, -(w.lies(b).1 + w.course));
+                let (side, aft) = (if wind.x < 0.0 { -1.0 } else { 1.0 }, smooth(0.5, -1.0, wind.y));
+                let a = if full { side * (0.18 + 1.05 * aft) } else { 0.10 } + 0.03 * (t * 1.3).sin();
+                let belly = side * if full { 1.0 + 0.10 * (t * 2.1).sin() } else { 0.3 };
+                main.add(Id::BoatSail, m * Mat4::from_translation(crate::ships::MAST) * ry(a) * Mat4::from_scale(vec3(belly, 1.0, 1.0)), PLAIN);
+                lamp(lights, m.transform_point3(vec3(0.0, 1.30, 2.72)), 8.0, AMBER_LAMP * 4.0);
+            }
+            Hull::Launch => {
+                let hot = if b.fuel > 0.0 && full { 1.0 } else { 0.35 };
+                main.add(Id::BoatLaunch, m, Look { emi: 0.5 + 0.6 * hot, ..PLAIN });
+                lights.push(Light { pos: m.transform_point3(vec3(0.0, 0.55, 1.55)), range: 4.5, col: vec3(1.0, 0.36, 0.12) * 3.0 * hot });
+                lamp(lights, m.transform_point3(vec3(0.0, 1.12, -2.35)), 10.0, AMBER_LAMP * 6.0);
+            }
+            Hull::Pod => {
+                let deep = smooth(-1.0, -6.0, b.y);
+                main.add(Id::BoatPod, m, Look { emi: 0.6 + deep + 0.5 * pal.night, ..PLAIN });
+                main.add(Id::BoatScrew, m * t3(0.0, -0.10, 1.36) * Mat4::from_rotation_z(t * 1.5 + b.at.x * 2.0 + b.at.y * 2.0), PLAIN);
+                films.add(Id::BoatGlass, m, Look { emi: 0.5, ..PLAIN });
+                for s in [-1.0f32, 1.0] { lights.push(Light { pos: m.transform_point3(vec3(s * 0.7, -0.3, -2.6)), range: 11.0 + 6.0 * deep, col: vec3(0.70, 1.0, 0.92) * (1.0 + 7.0 * deep + 2.0 * pal.night) }); }
+            }
+        }
+    }
+    let Some(s) = &w.passer else { return };
+    let (half, wide) = ship_size(s.sort);
+    let at = w.from_world(s.at);
+    if at.length() > 330.0 { return; }
+    let m = riding_waves(w, at, s.yaw - w.course, half, wide, s.y, h);
+    let flick = 0.92 + 0.08 * (t * 7.0).sin() * (t * 3.1).sin();
+    let look = Look { flash: s.flash, ..PLAIN };
+    match s.sort {
+        Sort::Derelict => { main.add(Id::ShipDrifter, m * Mat4::from_rotation_z(0.10 + 0.02 * (t * 0.5).sin()), look); }
+        Sort::Pilgrims => {
+            main.add(Id::ShipBarge, m, Look { emi: (0.7 + 0.5 * pal.night) * flick, ..look });
+            main.add(Id::ShipSingers, m * Mat4::from_rotation_z(0.015 * (t * 1.1).sin()), PLAIN);
+            for (p, r, k) in [(vec3(0.0, 3.8, -5.55), 14.0, 9.0), (vec3(0.0, 2.2, 0.0), 9.0, 7.0), (vec3(0.0, 1.3, 0.2), 5.0, 5.0)] { lights.push(Light { pos: m.transform_point3(p), range: r, col: AMBER_LAMP * k * flick * (0.3 + pal.night) }); }
+        }
+        Sort::Wreckers => {
+            main.add(Id::ShipRaider, m, look);
+            if s.left > 0.0 {
+                let l = m * Mat4::from_translation(crate::ships::LURE) * Mat4::from_rotation_z(0.22 * (t * 1.2).sin());
+                main.add(Id::ShipLure, l, Look { emi: 1.3 * flick, ..PLAIN });
+                lights.push(Light { pos: l.transform_point3(vec3(0.0, -0.5, 0.0)), range: 16.0, col: AMBER_LAMP * 14.0 * flick });
+            }
+        }
+    }
+}
+const AMBER_LAMP: Vec3 = Vec3::new(1.0, 0.58, 0.24);
 fn friend(w: &World, m: &coop::Mate, me: &crate::human::Params, raft: Mat4, turned: Mat4, h: impl Fn(f32, f32) -> f32) -> (Body, Option<(Id, Mat4, Vec3)>, Vec3) {
     let (b, s) = (&m.body, &m.shown);
     let size = Mat4::from_scale(Vec3::splat(crate::human::stature(me)));
-    let model = if b.swimming {
+    let craft = w.boats.iter().find(|c| c.id == b.boat && b.boat != 0);
+    let model = if let Some(c) = craft {
+        hull_at(w, c, &h) * Mat4::from_translation(seat_of(c, b.seat)) * ry(facing(c, s.yaw - w.lies(c).1) + std::f32::consts::PI) * size
+    } else if b.swimming {
         let e = turned.transform_point3(s.pos + Vec3::Y * EYE);
         t3(e.x, e.y + DECK_Y + h(e.x, e.z) * smooth(-1.6, 0.4, e.y), e.z) * turned * ry(s.yaw + std::f32::consts::PI) * size * t3(0.0, -1.62, 0.0)
     } else {
         (if b.ashore { turned * Mat4::from_translation(s.pos + Vec3::Y * DECK_Y) } else { raft * Mat4::from_translation(s.pos) }) * ry(s.yaw + std::f32::consts::PI) * size
     };
-    let hold = if b.swimming && b.kit[crate::items::SLED] > 0 && s.pos.y < -DECK_Y - 1.35 && b.swing <= 0.0 { Hold::Sled } else if b.helm { Hold::Wheel } else { match (b.tool, b.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if b.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
-    let back = match hold { Hold::Tether => if let Tether::Charging(c) = b.tether { c } else { 0.0 }, Hold::Lance => b.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
-    let task = Task { hold, punch: (b.swing * std::f32::consts::PI).sin(), back, pitch: if hold == Hold::Wheel { s.pitch * 0.4 } else { s.pitch }, t: w.clock + b.who as f32 * 2.7 };
+    let hold = if b.boat != 0 && b.seat == 0 && b.tool == 0 && b.tether == Tether::Idle { Hold::Wheel } else if b.swimming && b.kit[crate::items::SLED] > 0 && s.pos.y < -DECK_Y - 1.35 && b.swing <= 0.0 { Hold::Sled } else if b.helm { Hold::Wheel } else { match (b.tool, b.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if b.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
+    let back = match hold { Hold::Tether => if let Tether::Charging(c) = b.tether { c } else { 0.0 }, Hold::Lance => b.wind_up, Hold::Wheel => craft.map_or(w.rudder, |c| c.rudder), _ => 0.0 };
+    let task = Task { hold, punch: craft.map_or((b.swing * std::f32::consts::PI).sin(), |c| if hold == Hold::Wheel { oar(c, w.clock) } else { (b.swing * std::f32::consts::PI).sin() }), back, pitch: if hold == Hold::Wheel { s.pitch * 0.4 } else { s.pitch }, t: w.clock + b.who as f32 * 2.7, sit: craft.is_some_and(|c| !c.hull.make().stand) as u8 as f32 };
     let j = crate::human::joints(me);
     let posed = pose(&j, &s.moves, &task);
     let (id, tint) = in_hand(hold, &b.kit);
@@ -948,9 +1055,11 @@ fn friend(w: &World, m: &coop::Mate, me: &crate::human::Params, raft: Mat4, turn
 }
 fn task(w: &World) -> Task {
     let s = (w.swing * std::f32::consts::PI).sin();
-    let hold = if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if w.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
-    let back = match hold { Hold::Tether => if let Tether::Charging(c) = w.tether { c } else { 0.0 }, Hold::Lance => w.wind_up, Hold::Wheel => w.rudder, _ => 0.0 };
-    Task { hold, punch: s, back, pitch: if hold == Hold::Wheel { w.pitch * 0.4 } else { w.pitch }, t: w.clock }
+    let craft = w.riding();
+    let hold = if craft.is_some() && w.seat == 0 && w.tool == 0 && w.tether == Tether::Idle { Hold::Wheel } else if w.swimming && w.kit[crate::items::SLED] > 0 && w.pos.y < -DECK_Y - 1.35 && w.swing <= 0.0 { Hold::Sled } else if w.helm { Hold::Wheel } else { match (w.tool, w.arm) { (0, _) => Hold::Tether, (1, 1) => Hold::Glaive, (1, 2) => Hold::Caster, (1, _) => Hold::Lance, (3, _) => Hold::Cutter, (4, _) => if w.kit[crate::items::PICK] > 2 { Hold::Drill } else { Hold::Pick }, _ => Hold::Mallet } };
+    let back = match hold { Hold::Tether => if let Tether::Charging(c) = w.tether { c } else { 0.0 }, Hold::Lance => w.wind_up, Hold::Wheel => craft.map_or(w.rudder, |c| c.rudder), _ => 0.0 };
+    let s = craft.filter(|_| hold == Hold::Wheel).map_or(s, |c| oar(c, w.clock));
+    Task { hold, punch: s, back, pitch: if hold == Hold::Wheel { w.pitch * 0.4 } else { w.pitch }, t: w.clock, sit: craft.is_some_and(|c| !c.hull.make().stand) as u8 as f32 }
 }
 /// A copper pick, then an iron one.
 fn head_of(t: u8) -> Vec3 { if t < 2 { vec3(1.35, 0.88, 0.62) } else { Vec3::ONE } }
@@ -997,7 +1106,7 @@ fn shine(main: &mut Batch, films: &mut Batch, lights: &mut Vec<Light>, m: Mat4, 
 }
 pub fn item_id(i: Item) -> Id {
     match i {
-        Item::TideGate => Id::GateNew, Item::BaseStone => Id::BaseStone,
+        Item::TideGate => Id::GateNew, Item::BaseStone => Id::BaseStone, Item::Slipway => Id::Slipway, Item::Prow => Id::Prow, Item::SternLamp => Id::SternLamp,
         Item::Ramp => Id::Ramp, Item::Still => Id::Still, Item::Planter => Id::Planter, Item::Lantern => Id::Lantern, Item::Hammock => Id::Hammock,
         Item::Flare => Id::Flare, Item::Banner => Id::Banner, Item::Spinner => Id::SpinPost, Item::Nook => Id::Nook, Item::Locker => Id::Locker, Item::Helm => Id::Helm, Item::Sail => Id::Mast, Item::Engine => Id::Engine, Item::Bench => Id::Bench, Item::Kiln => Id::Kiln, Item::Galley => Id::Galley, Item::Mill => Id::Mill, Item::Condenser => Id::Condenser, Item::Hothouse => Id::Hothouse, Item::Dredge => Id::Dredge, Item::ArcLamp => Id::ArcLamp, Item::Crate => Id::Crate, Item::Hold => Id::Hold, Item::Table => Id::Table, Item::Fern => Id::Fern,
         Item::Campfire => Id::Campfire, Item::Bed => Id::Bed, Item::Garden => Id::Garden, Item::Chair => Id::Chair, Item::Shelf => Id::Shelf, Item::LampPost => Id::LampPost, Item::FlowerBed => Id::FlowerBed, Item::Fountain => Id::Fountain, Item::Statue => Id::Statue,

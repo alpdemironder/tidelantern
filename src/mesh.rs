@@ -42,7 +42,7 @@ pub struct Mb {
     pub col: Vec3,
     pub scale: f32,
     /// Axis along which timber grain runs, and where on the plank it was cut.
-    grain: (usize, Vec2),
+    pub(crate) grain: (usize, Vec2),
 }
 pub(crate) type P2 = (f32, f32);
 impl Mb {
@@ -259,7 +259,8 @@ ids!(Deck, Float, Struts, Ramp, Rail, Wall, Porthole, Canopy, Still, StillWater,
     GlobeBall, MusicTop, ChimeTubes, ClockHand, BellBody, Flag,
     PitProp, Track, Cart, MineLamp, Winch, DrillRig, Smelter, CartLoad, Platform, Rope, DrillBit, Nugget, Shard, Pick, DrillGun, Keg, Chip,
     RWall, RBroken, RLow, RWindow, RDoorway, RQuoin, RPlinth, RFlag, RDisc, RStoop, RGable, RSlates, RThatch, RBeam, RTread, RWedge, RPew, RSails, RMillstone, RHull, RTimber, RPane, RLens, RDome, RHearth, RRubble, RIvy, RBellcote, RPapers, Lectern, Brick, FarSlates, FarThatch, Coffer, CofferLid,
-    GateOld, GateNew, GateArcs, GateFilm, GatePearl, BaseStone, BaseBand);
+    GateOld, GateNew, GateArcs, GateFilm, GatePearl, BaseStone, BaseBand,
+    Slipway, Prow, SternLamp, BoatSkiff, BoatOar, BoatCutter, BoatSail, BoatLaunch, BoatPod, BoatScrew, BoatGlass, ShipDrifter, ShipBarge, ShipSingers, ShipRaider, ShipLure);
 
 const WHITE: Vec3 = Vec3::ONE;
 const PATINA: Vec3 = Vec3::new(0.85, 1.0, 1.0);
@@ -1067,7 +1068,7 @@ pub fn build(id: Id) -> Mb {
         }
         Id::Count => {}
         Id::Hulk => return build(Id::Wreck),
-        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) && !crate::mine::build(id, m) && !crate::ruins::build(id, m) && !crate::roadworks::build(id, m) { crate::nature::build(id, m) },
+        _ => if !crate::more::build(id, m) && !crate::craft::build(id, m) && !crate::homes::build(id, m) && !crate::decor::build(id, m) && !crate::mine::build(id, m) && !crate::ruins::build(id, m) && !crate::roadworks::build(id, m) && !crate::ships::build(id, m) { crate::nature::build(id, m) },
     }
     b
 }

@@ -212,6 +212,7 @@ impl World {
     fn strike(&mut self, hit: f32, reach: f32, arc: f32, all: bool, push: f32, stun: f32) {
         let (e, d) = (self.eye() + Vec3::Y * DECK_Y, self.look());
         let mut struck = false;
+        if self.near_ship(self.eye() + d * reach.min(2.6), 0.5) { self.hit_ship(hit); struck = true; if !all { return; } }
         for n in (0..self.rays.len()).rev() {
             let r = &self.rays[n];
             let v = r.pos - e;
@@ -311,6 +312,7 @@ impl World {
                 self.hit_ray(n, hit);
                 return false;
             }
+            if self.near_ship(s.pos, 0.7) { self.hit_ship(hit); return false; }
             let Some(isle) = &self.isle else { return s.left > 0.0 };
             let at = isle.beasts.iter().position(|b| { let o = isle.out(b.pos); b.act != Act::Buried && miss(vec3(o.x, isle.stand(b) + 0.35 + b.kind.girth() * 0.5, o.y)) < 0.45 + b.kind.girth() * 0.8 });
             if let Some(n) = at { self.hit_beast(n, hit, 0.4, stun, burn); return false; }

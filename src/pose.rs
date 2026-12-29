@@ -36,7 +36,9 @@ pub struct Moves {
 pub enum Hold { #[default] Nothing, Tether, Lance, Glaive, Caster, Cutter, Mallet, Wheel, Sled, Pick, Drill }
 /// What the hands are doing.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Task { pub hold: Hold, pub punch: f32, pub back: f32, pub pitch: f32, pub t: f32 }
+pub struct Task { pub hold: Hold, pub punch: f32, pub back: f32, pub pitch: f32, pub t: f32,
+    /// 1 when seated: hips low, feet ahead.
+    pub sit: f32 }
 pub struct Pose { pub bones: [Mat4; BONES], pub tool: Mat4 }
 
 fn stance(v: f32) -> (f32, f32, f32) { let r = smooth(1.8, 3.6, v); (r, l(0.62, l(0.38, 0.31, smooth(4.0, 6.2, v)), r), l(0.28 + 0.24 * v, 0.96, r)) }
@@ -45,6 +47,8 @@ fn rx(a: f32) -> Quat { Quat::from_rotation_x(a) }
 fn ry(a: f32) -> Quat { Quat::from_rotation_y(a) }
 fn rz(a: f32) -> Quat { Quat::from_rotation_z(a) }
 
+/// How much lower a seated body has its hips.
+pub const SIT: f32 = 0.45;
 impl Moves {
     /// `vel` is in the body's own frame: x to its left, z ahead.
     pub fn step(&mut self, dt: f32, vel: Vec3, grounded: bool, swimming: bool, turn: f32, pitch: f32) {
@@ -146,6 +150,7 @@ pub fn pose(j: &Joints, m: &Moves, k: &Task) -> Pose {
     spine = ry(into) * spine;
     let glance = ((k.t * 0.23).sin() * 0.30 + (k.t * 0.61).sin().powi(3) * 0.22) * still * (k.hold == Hold::Nothing) as i32 as f32;
     let mut neck = rx(-lean * 0.9 - k.pitch * 0.50) * ry(glance - into * 0.8 - m.side * 0.25 * ground);
+    hips.y -= SIT * k.sit;
     // Swimming lays the body out along the water, or lets it hang while it treads.
     if m.swim > 0.001 {
         let flat = l(0.16, (PI * 0.5 - m.tilt).clamp(0.4, 2.7) - 0.10, m.go);
@@ -174,6 +179,7 @@ pub fn pose(j: &Joints, m: &Moves, k: &Task) -> Pose {
         to = to.lerp(face * (rest[2] * vec3(narrow, 1.0, 1.0) + go), moving);
         let mut foot = face * ry(s * 0.10 * (1.0 - moving)) * rx(a * moving);
         let mut pole = face * vec3(s * 0.12, 0.05, 1.0);
+        if k.sit > 0.0 { to = to.lerp(rest[2] + vec3(s * 0.05, 0.0, 0.44), k.sit); foot = foot.slerp(rx(-0.12), k.sit); pole = pole.lerp(vec3(s * 0.25, 1.0, 0.6), k.sit); }
         // In the air one knee comes up and the other leg trails, both reaching down before landing.
         let fall = smooth(1.0, -5.0, m.rise);
         let jump = vec3(s * 0.11, l(if n == 0 { 0.46 } else { 0.26 }, 0.17, fall), l(if n == 0 { 0.20 } else { -0.30 }, if n == 0 { 0.10 } else { -0.10 }, fall));
@@ -212,7 +218,7 @@ pub fn pose(j: &Joints, m: &Moves, k: &Task) -> Pose {
         Hold::Mallet => (aim(vec3(-0.24 + 0.06 * e, 1.14 + 0.12 * e, 0.34 + 0.10 * e), 0.05, 0.10 - 0.95 * e, 0.1), Some(vec3(0.0, 0.0, 0.0)), None),
         Hold::Pick => (aim(vec3(-0.15 + 0.05 * e, 1.16 + 0.16 * e, 0.33 + 0.12 * e), 0.04, 0.35 - 1.40 * e, 0.14), Some(vec3(0.0, 0.04, 0.01)), Some(vec3(0.0, -0.24, 0.0))),
         Hold::Drill => (aim(vec3(-0.10, 1.17 + 0.006 * (k.t * 91.0).sin() * e, 0.38 + 0.02 * e + 0.006 * (k.t * 67.0).sin() * e), 0.03, 0.02, 0.0), Some(vec3(0.0, -0.17, 0.16)), Some(vec3(0.0, -0.15, -0.12))),
-        Hold::Wheel => { let f = b; (Mat4::IDENTITY, Some(vec3(-0.27, 1.10 + 0.16 * f, 0.44)), Some(vec3(0.27, 1.10 - 0.16 * f, 0.44))) }
+        Hold::Wheel => { let f = b; let low = 0.32 * k.sit; let away = 0.44 + 0.12 * k.sit * k.punch; (Mat4::IDENTITY, Some(vec3(-0.27, 1.10 - low + 0.16 * f, away)), Some(vec3(0.27, 1.10 - low - 0.16 * f, away))) }
         Hold::Sled => (Mat4::IDENTITY, None, None),
         Hold::Nothing => (Mat4::IDENTITY, None, None),
     };
@@ -303,7 +309,7 @@ mod tests {
             let vel = [vec3(0.0, 0.0, 3.9), vec3(3.0, 0.0, 0.0), vec3(0.0, 0.0, -3.0), vec3(0.0, 4.0 - 0.13 * (f % 100) as f32, 2.0), Vec3::ZERO, vec3(0.0, 0.0, 2.7), vec3(0.0, -2.0, 1.0), Vec3::ZERO, vec3(-2.0, 0.0, -2.0)][g];
             m.step(1.0 / 60.0, vel, !(3..=3).contains(&g) && !(5..=7).contains(&g), (5..=7).contains(&g), 1.0, -0.6);
             for hold in [Hold::Nothing, Hold::Tether, Hold::Lance, Hold::Glaive, Hold::Caster, Hold::Cutter, Hold::Mallet, Hold::Wheel, Hold::Sled, Hold::Pick, Hold::Drill] {
-                let p = pose(&j, &m, &Task { hold, punch: (f % 9) as f32 / 9.0, back: (f % 7) as f32 / 7.0, pitch: -0.6, t: f as f32 / 60.0 });
+                let p = pose(&j, &m, &Task { hold, punch: (f % 9) as f32 / 9.0, back: (f % 7) as f32 / 7.0, pitch: -0.6, t: f as f32 / 60.0, sit: 0.0 });
                 for b in p.bones { assert!(b.is_finite() && (b.determinant() - 1.0).abs() < 0.01, "{f} {hold:?} {b}"); }
                 // Limbs stay joined to the trunk and to themselves.
                 let joined = |a: usize, b: usize, at: Vec3| p.bones[a].transform_point3(at).distance(p.bones[b].transform_point3(at));

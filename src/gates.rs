@@ -113,7 +113,7 @@ impl World {
     /// Somebody is neither aboard nor on foot close to a place.
     fn astray(&self, at: Vec2) -> bool {
         let lost = |p: Vec3, ashore: bool, swims: bool| swims || ashore && p.xz().distance(at) > BESIDE;
-        lost(self.pos, self.ashore, self.swimming) || self.net.folk.iter().any(|f| f.who != self.who && lost(f.pos, f.ashore, f.swims))
+        lost(self.pos, self.ashore, self.swimming || self.boat != 0) || self.net.folk.iter().any(|f| f.who != self.who && lost(f.pos, f.ashore, f.swims || f.boat != 0))
     }
     /// Why the road cannot be called to a place, or an empty string.
     pub fn no_road(&self, to: Cell) -> &'static str {
@@ -169,9 +169,9 @@ impl World {
         if r.left > 0.0 || self.net.role == Role::Guest { if r.left < -1.0 { self.road = None; } return; }
         let r = *r;
         self.road = None;
-        let folk: Vec<coop::Folk> = if self.net.folk.is_empty() { vec![coop::Folk { who: self.who, pos: self.pos, ashore: self.ashore, swims: self.swimming, helm: false }] } else { self.net.folk.clone() };
+        let folk: Vec<coop::Folk> = if self.net.folk.is_empty() { vec![coop::Folk { who: self.who, pos: self.pos, ashore: self.ashore, swims: self.swimming, helm: false, boat: self.boat, seat: self.seat }] } else { self.net.folk.clone() };
         let from = folk.iter().find(|f| f.who == r.by).map_or(Vec2::ZERO, |f| f.pos.xz());
-        if folk.iter().any(|f| f.swims || f.ashore && f.pos.xz().distance(from) > BESIDE + 1.5) {
+        if folk.iter().any(|f| f.swims || f.boat != 0 || f.ashore && f.pos.xz().distance(from) > BESIDE + 1.5) {
             self.pearls += r.toll;
             if r.shell && !self.for_mate(r.by, |w| w.give(Thing::Homing, 1)) { self.give(Thing::Homing, 1); }
             self.event("shut", "Somebody stepped away. The road has closed.");
@@ -193,6 +193,7 @@ impl World {
         self.rays.clear();
         self.shots_out.clear();
         self.bolts.clear();
+        self.passer = None;
         (self.giant, self.pool, self.giant_in) = (None, None, self.giant_in.max(90.0));
         self.drop_isle();
         self.fixed = false;

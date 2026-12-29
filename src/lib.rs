@@ -14,6 +14,7 @@ pub mod pose;
 pub mod nature;
 pub mod render;
 pub mod roadworks;
+pub mod ships;
 pub mod ruins;
 pub mod scene;
 pub mod util;

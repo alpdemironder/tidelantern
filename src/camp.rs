@@ -64,7 +64,7 @@ impl World {
     pub fn decks(&self) -> usize { self.tiles.keys().filter(|k| (0..LAND).contains(&k.2)).count() }
     /// The player is on an island, or in the air above one.
     pub fn on_land(&self) -> bool {
-        if self.swimming { return false; }
+        if self.swimming || self.boat != 0 { return false; }
         if self.ashore { return true; }
         let (q, r) = hex_at(self.pos.xz());
         self.isle.is_some() && !self.grounded && !(0..=MAX_LEVEL).any(|l| self.tiles.contains_key(&(q, r, l))) && self.ground(self.pos.xz()) > -DECK_Y - 1.0

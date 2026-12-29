@@ -341,7 +341,7 @@ impl Game {
                 "vigor": w.vigor, "water": w.water, "food": w.food, "inv": w.stock().to_vec(), "pods": w.count_of(Thing::Pod), "flasks": w.count_of(Thing::Flask), "kit": w.kit, "arm": w.arm, "wind_up": w.wind_up, "ammo": w.loaded().map(|k| (k, w.pack.has([Thing::Dart, Thing::EmberDart, Thing::BellDart][k as usize]))), "chest": w.chest.is_some(), "near_st": w.near_stations(), "cut": if w.tool == 3 { w.cuttable().and_then(|n| w.isle.as_ref()?.props[n].kind.cut()) } else { None },
                 "tool": w.tool, "piece": w.piece, "charge": charge, "prompt": w.prompt().map(|(a, c, ok)| (a, c.to_vec(), ok)), "quest": w.quest_text(), "q": w.quest,
                 "day": w.time as i32 + 1, "t": w.day_t(), "night": w.night(), "heart": w.heart, "swim": w.swimming, "helm": w.helm, "sail": w.sail, "speed": w.speed, "wind": wind.x.atan2(-wind.y), "draw": w.draw_of_wind(), "pearls": w.pearls, "extras": w.extras, "lit": w.beacons(), "trading": w.trading, "mark": mark,
-                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "gratis": w.rules.gratis, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "deep": w.sunk(), "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
+                "isle": isle, "home": home, "yaw": w.yaw + w.course, "ashore": w.ashore, "anchored": w.anchored, "breath": w.breath / w.max_breath(), "storm": w.storm, "gear": w.gear, "patterns": w.patterns, "glaze": w.glaze, "fold": w.fold, "gratis": w.rules.gratis, "free": w.free, "loose": w.freely(), "can_free": PIECES[w.piece].0.free() && !PIECES[w.piece].0.always_free(), "turn": w.turn, "copies": ghosts.iter().filter(|g| g.ok).count(), "under": w.swimming && w.pos.y + EYE < -DECK_Y, "deep": w.sunk(), "boat": w.riding().map(|b| { let wind = crate::util::spin(WIND, -b.yaw); serde_json::json!({ "kind": b.hull as u8, "first": w.seat == 0, "v": b.v, "fire": b.fuel / TANK, "wind": wind.x.atan2(-wind.y), "y": b.y }) }), "map": w.around_me(), "near": near, "threat": threat, "bite": w.rays.iter().any(|r| r.state == RayState::Bite), "turnable": w.turnable().is_some(), "why": ghost.map(|g| g.why).unwrap_or(""), "ev": ev,
                 "role": match w.net.role { Role::Solo => 0, Role::Host => 1, Role::Guest => 2 }, "joined": w.joined(),
                 "crew": w.net.mates.iter().map(|m| (m.body.who, &m.name, self.tags.iter().find(|t| t.0 == m.body.who).map(|t| [t.1.x, t.1.y, t.2]))).collect::<Vec<_>>(),
             }).to_string()
@@ -380,6 +380,21 @@ impl Game {
         /// 0 lets the base grow, 1 makes it the main one, 2 takes the morning's gift.
         pub fn tend_base(&mut self, what: i32) { self.w.act(Act::Base, [what, 0, 0, 0, 0]); }
         pub fn name_base(&mut self, name: &str) { self.w.act(Act::Name, letters(name)); }
+        /// The slipway, as JSON: what can be built, and every boat with how far off it lies.
+        pub fn ships(&self) -> String {
+            let w = &self.w;
+            let all: Vec<_> = MAKES.iter().enumerate().map(|(n, m)| serde_json::json!({ "name": m.name, "about": m.about, "cost": m.cost.to_vec(), "seats": m.seats.len(), "pace": m.pace, "why": w.cannot_launch(n) })).collect();
+            let used = w.riders();
+            let mine: Vec<_> = w.boats.iter().map(|b| serde_json::json!({ "id": b.id, "kind": b.hull as u8, "tied": b.berth.is_some(), "far": w.lies(b).0.length().round(), "used": used.iter().any(|r| r.1 == b.id) })).collect();
+            serde_json::json!({ "at": w.slipway().is_some(), "all": all, "mine": mine, "most": FLEET, "stock": w.stock().to_vec(), "gratis": w.rules.gratis }).to_string()
+        }
+        /// 0 builds the nth kind of boat, 1 calls boat n back, 2 breaks it up.
+        pub fn order_boat(&mut self, what: i32, n: i32) { self.w.act(Act::Ship, [what, n, 0, 0, 0]); }
+        /// Test hook: open sea, one boat of a kind some way off the raft, the player in it, looking along a yaw of the boat's.
+        pub fn test_boat(&mut self, n: usize, yaw: f32, pitch: f32, y: f32) -> bool { self.w.test_boat(n, yaw, pitch, y) }
+        pub fn test_yard(&mut self) { self.w.test_yard(); }
+        /// Test hook: another ship, `off` metres to the right of where the raft lies.
+        pub fn test_ship(&mut self, n: usize, x: f32, z: f32, yaw: f32) { self.w.test_ship(n, x, z, yaw) }
         pub fn set_mark(&mut self, x: i32, y: i32) { self.w.act(Act::Mark, [x, y, 0, 0, 0]); }
         pub fn trades(&self) -> String { serde_json::to_string(&TRADES.iter().map(|t| (t.0, t.1.to_vec(), t.2)).collect::<Vec<_>>()).unwrap_or_default() }
         pub fn trade(&mut self, n: usize) { self.w.act(Act::Trade, [n as i32, 0, 0, 0, 0]); }
