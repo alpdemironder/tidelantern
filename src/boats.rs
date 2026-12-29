@@ -218,6 +218,14 @@ impl World {
             Some((d, b.id, seat))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| (x.1, x.2))
     }
+    /// How far off a boat that can be entered crosses the line of sight.
+    pub(super) fn boat_in_view(&self) -> Option<f32> {
+        let (id, _) = self.boat_at_hand()?;
+        let b = self.boats.iter().find(|b| b.id == id)?;
+        let (m, (at, yaw)) = (b.hull.make(), self.lies(b));
+        let f = self.look().xz().normalize_or_zero();
+        (0..16).map(|k| k as f32 * 0.2).find(|t| off_keel(self.pos.xz() + f * *t, at, yaw, m.long * 0.5).0 < m.beam)
+    }
     pub(super) fn boat_prompt(&self) -> Option<(String, Cost, bool)> {
         if self.riding().is_some() { return Some(("Step out".into(), FREE, true)); }
         let (id, seat) = self.boat_at_hand()?;

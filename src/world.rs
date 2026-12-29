@@ -1483,6 +1483,18 @@ impl World {
 
     // ---- interaction --------------------------------------------------------
     fn focus(&self) -> Option<Focus> {
+        if self.boat != 0 { return None; }
+        let k = self.thing_at_hand()?;
+        // A boat looked at comes before what merely stands near; only something right in the line of sight is in its way.
+        let Some(far) = self.boat_in_view() else { return Some(k) };
+        let v = match k {
+            Focus::Tile(t) => self.spot(t.0, t.1, t.2),
+            Focus::Door(e) => self.edge_at(&e),
+            Focus::Prop(n) => { let i = self.isle.as_ref()?; i.out(i.props[n].pos.xz()) }
+        } - self.pos.xz();
+        (v.length() < far && v.normalize_or_zero().dot(self.look().xz().normalize_or_zero()) > 0.93).then_some(k)
+    }
+    fn thing_at_hand(&self) -> Option<Focus> {
         let (me, look) = (self.pos.xz(), self.look());
         let f = look.xz().normalize_or_zero();
         if let Some(isle) = &self.isle {
@@ -1753,6 +1765,7 @@ impl World {
     }
     /// Drops or weighs the anchor.
     pub fn anchor(&mut self) {
+        if self.boat != 0 { self.event("deny", "The raft waits at anchor. Your boat stays where you leave it."); return; }
         if self.anchored && self.anyone_out() { self.event("deny", "Get back aboard before raising the anchor"); return; }
         self.anchored = !self.anchored;
         self.event("anchor", if self.anchored { "Anchor down" } else { "Anchor up" });

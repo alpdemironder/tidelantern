@@ -28,7 +28,7 @@ fn aboard(n: usize) -> World {
     let v = at - p;
     (w.yaw, w.pitch) = ((-v.x).atan2(-v.y), -0.4);
     assert!(w.boat_at_hand().is_some(), "{at} {p}");
-    if w.focus().is_some() { w.step_in_or_out(); } else { press(&mut w); }
+    press(&mut w);
     assert!(w.boat == w.boats[0].id && w.seat == 0);
     w
 }
@@ -319,4 +319,74 @@ fn friends_share_a_boat() {
     p.guests[0].act(coop::Act::Ship, [0, 1, 0, 0, 0]);
     p.run(1.0, &still(), &[]);
     assert!(p.host.boats.len() == 2 && p.guests[0].boats.len() == 2 && p.guests[1].boats.len() == 2);
+}
+
+/// Goes round the way a player would: order at a slipway, walk to the boat, look at it, use, and drive off.
+#[test]
+fn a_boat_beside_a_slipway_can_be_entered_and_driven_off() {
+    let mut worst = 99.0f32;
+    for n in 0..4 { for slip in DIRS { for anchored in [true, false] {
+        let mut w = yard();
+        w.tiles.remove(&(0, 1, 0));
+        let k = (slip.0, slip.1, 0);
+        w.tiles.insert(k, Tile::new(Item::Slipway));
+        w.anchored = anchored;
+        let c = center(k.0, k.1);
+        w.pos = vec3(c.x * 0.6, 0.0, c.y * 0.6);
+        w.shipwright(0, n as i32);
+        assert_eq!(w.boats.len(), 1);
+        let (at, _) = w.lies(&w.boats[0]);
+        // Every standing place along the deck beside it.
+        let mut ways = 0;
+        for a in 0..16 {
+            let p = at + Vec2::from_angle(a as f32 * TAU / 16.0) * (MAKES[n].beam + 1.0);
+            if w.floor_at(p, 0.5).is_none() || p.distance(c) < 0.5 { continue; }
+            let v = at - p;
+            (w.pos, w.yaw, w.pitch) = (vec3(p.x, 0.0, p.y), (-v.x).atan2(-v.y), -0.5);
+            let says = w.prompt().map(|p| p.0).unwrap_or_default();
+            assert_ne!(says, "Order boats", "{:?} at {slip:?}, from {p}", MAKES[n].hull);
+            ways += (says.starts_with("Take the") || says.starts_with("Climb")) as u32;
+        }
+        assert!(ways > 0, "{:?} at {slip:?}", MAKES[n].hull);
+        let p = at - at.normalize() * (MAKES[n].beam + 0.8);
+        (w.pos, w.yaw, w.pitch) = (vec3(p.x, 0.0, p.y), (-at.x).atan2(-at.y), -0.5);
+        press(&mut w);
+        assert!(w.boat != 0, "{:?} at {slip:?}: {:?}", MAKES[n].hull, w.prompt().map(|p| p.0));
+        // The anchor key does no harm out here.
+        w.pitch = 0.0;
+        w.anchor();
+        let from = w.boats[0].at;
+        go(&mut w, 10.0, &push(0.0, 1.0));
+        worst = worst.min(w.boats[0].at.distance(from));
+        assert!(w.boats[0].at.distance(from) > 8.0, "{:?} at {slip:?} went {}", MAKES[n].hull, w.boats[0].at.distance(from));
+    } } }
+    println!("ok: every boat got away, {worst:.1} m at least in ten seconds");
+}
+/// Boats ordered from a shore must be reachable and able to leave.
+#[test]
+fn a_boat_from_the_shore_gets_out_to_sea() {
+    let mut stuck = vec![];
+    for seed in [7u32, 21, 40] { for n in 0..4 { for side in 0..4 {
+        let mut w = World::new(seed);
+        w.rules.danger = 0;
+        w.rich();
+        let s = chart::around(seed, Vec2::ZERO, 3).into_iter().find(|s| matches!(s.what, Place::Isle(_))).unwrap();
+        w.drop_isle();
+        (w.place, w.course, w.anchored) = (s.at + vec2(0.0, s.wide() + 92.0), 0.0, true);
+        go(&mut w, 0.1, &still());
+        // Down from the middle to the waterline.
+        let d = Vec2::from_angle(side as f32 * TAU / 4.0 + 0.3);
+        let i = w.isle.as_ref().unwrap();
+        let r = (0..400).map(|k| i.half - k as f32 * 0.4).find(|r| i.local(d * *r) > 0.4).unwrap();
+        let near = w.from_world(s.at + d * r);
+        let mut b = Boat { id: 1, hull: MAKES[n].hull, at: s.at, yaw: 0.0, y: 0.0, v: 0.0, rudder: 0.0, fuel: 90.0, berth: None, goal: (Vec2::ZERO, 0.0, 0.0) };
+        assert!(w.lay(&mut b, Some((near, true))), "no water by the shore");
+        w.boats.push(b);
+        (w.boat, w.seat) = (1, 0);
+        go(&mut w, 14.0, &push(0.0, 1.0));
+        let off = w.boats[0].at.distance(b.at);
+        if off < 8.0 { stuck.push((seed, MAKES[n].name, side, off)); }
+    } } }
+    println!("ok: {} of 48 stuck {stuck:?}", stuck.len());
+    assert!(stuck.is_empty());
 }
