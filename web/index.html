@@ -513,12 +513,12 @@ function bindCanvas(){
 }
 // Browsers only make clicks out of one finger at a time. Here every finger presses its own button, so tools switch while the other thumb walks or aims.
 {let own=null;const down=new Map(),H=$('hud'),btn=e=>{const b=e.target.closest?.('button');return b&&!b.disabled&&!b.matches('.pad,.sl8')?b:null},go=(b,e,t)=>{own={x:e.clientX,y:e.clientY,id:e.pointerId,t};b.click()};
-  addEventListener('pointerdown',()=>own=null,true);addEventListener('pointerup',e=>{if(own?.id===e.pointerId)own.t=Date.now()},true);
+  addEventListener('pointerdown',()=>own=null,true);addEventListener('pointerup',e=>{if(own?.id===e.pointerId)own.t=e.timeStamp},true);
   H.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;const b=btn(e);if(!b)return;if(b.closest('#bar,#recent,#opts')){b.classList.add('hit');setTimeout(()=>b.classList.remove('hit'),140);go(b,e,Infinity)}else down.set(e.pointerId,{b,x:e.clientX,y:e.clientY})});
-  H.addEventListener('pointerup',e=>{const d=down.get(e.pointerId);down.delete(e.pointerId);if(d&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<14&&d.b.isConnected)go(d.b,e,Date.now())});
+  H.addEventListener('pointerup',e=>{const d=down.get(e.pointerId);down.delete(e.pointerId);if(d&&Math.hypot(e.clientX-d.x,e.clientY-d.y)<14&&d.b.isConnected)go(d.b,e,e.timeStamp)});
   H.addEventListener('pointercancel',e=>down.delete(e.pointerId));
   // The browser's own click for the same tap comes later, perhaps to a menu that has opened under the finger, and must not count.
-  addEventListener('click',e=>{if(own&&e.isTrusted&&e.pointerType!=='mouse'&&Date.now()-own.t<400&&Math.hypot(e.clientX-own.x,e.clientY-own.y)<20){own=null;e.stopPropagation();e.preventDefault()}},true)}
+  addEventListener('click',e=>{if(own&&e.isTrusted&&e.pointerType!=='mouse'&&e.timeStamp-own.t<1000&&Math.hypot(e.clientX-own.x,e.clientY-own.y)<20){own=null;e.stopPropagation();e.preventDefault()}},true)}
 // The action button also aims while held, so charging and aiming take one thumb.
 {const b=$('act');let x=0,y=0;b.onpointerdown=e=>{act=tapped.act=true;x=e.clientX;y=e.clientY;b.setPointerCapture(e.pointerId)};b.onpointermove=e=>{if(act){aimBy(e.clientX-x,e.clientY-y,S);x=e.clientX;y=e.clientY}};b.onpointerup=b.onpointercancel=()=>act=false}
 $('jump').onpointerdown=()=>jump=tapped.jump=true;$('jump').onpointerup=$('jump').onpointercancel=()=>jump=false;
@@ -699,7 +699,7 @@ const badName=()=>{me.name=$('c-name').value.trim().slice(0,16);store.set(ME,JSO
 const cleanPeers=e=>(Array.isArray(e)?e:e?.peers||[]).filter(p=>p&&p.peer&&!p.isMe);
 // Hands on what others show in the room, once for each change.
 function listen(c){const seen=new Map();c.off=c.r.onPeers(e=>{if(crew!==c)return;const L=cleanPeers(e),now=new Set(L.map(p=>p.peer));
-  if(c.role===2){const hosts=L.filter(p=>p.presence?.h===1);if(!hosts.some(p=>p.peer===c.hostPeer))c.hostPeer=hosts[0]?.peer}
+  if(c.role===2){const hosts=L.filter(p=>p.presence?.h>0);if(!hosts.some(p=>p.peer===c.hostPeer))c.hostPeer=hosts[0]?.peer}
   for(const p of L){const m=p.presence;if(!m||seen.get(p.peer)===m)continue;seen.set(p.peer,m);if(c.role===2){if(p.peer!==c.hostPeer)continue;c.host=String(m.n||'').slice(0,16);c.full=m.k>=3;game.net_in(p.peer,JSON.stringify(m))}else if(m.t&&!m.h)game.net_in(p.peer,JSON.stringify(p.by?{...m,u:String(p.by).slice(0,40)}:m))}
   for(const k of seen.keys())if(!now.has(k)){seen.delete(k);game.net_gone(k)}})}
 async function crewHost(){if(crew||badName())return;$('c-host').disabled=true;crewSay('Opening');
